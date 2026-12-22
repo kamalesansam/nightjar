@@ -9,3 +9,8 @@ coverage/
 .DS_Store
 *.log
 !runs/**/*.log
+
+# Local tool state, never part of the project
+.claude-flow/
+.swarm/
+.claude/
