@@ -26,6 +26,8 @@ const invalid: [string, (raw: any) => void, RegExp][] = [
   ["crossed rates", (raw) => (raw.thresholds.minRate = 1), /no higher than thresholds.maxRate/],
   ["a one-test command without {name}", (raw) => (raw.test.one.command = ["t", "{file}", "{junit}"]), /uses \{name\}/],
   ["a fractional verify count", (raw) => (raw.verify = { testRuns: 0.5 }), /"verify.testRuns" must be a whole/],
+  ["a schedule without a time", (raw) => (raw.schedule = { at: "11pm" }), /"schedule.at" must be a time/],
+  ["a shift longer than a day", (raw) => (raw.schedule = { hours: 24 }), /"schedule.hours" must be 23 or less/],
   ["a zero budget", (raw) => (raw.budgets.huntMinutes = 0), /"budgets.huntMinutes" must be a number above 0/],
 ];
 

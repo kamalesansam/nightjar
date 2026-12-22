@@ -7,6 +7,7 @@ import { parseConfig } from "../src/config.ts";
 import { collectEvidence } from "../src/evidence.ts";
 import { commitAndPush, persist } from "../src/publish.ts";
 import { observe, openRegistry, refreshPullRequests } from "../src/registry.ts";
+import { postIssue, reportFile } from "../src/report.ts";
 import type { TestStats } from "../src/triage.ts";
 import { verifyFix } from "../src/verify.ts";
 import { prepareWorktree } from "../src/worktree.ts";
@@ -92,6 +93,21 @@ test("tries a GitHub step again, and gives up after three", async () => {
   };
   assert.equal(await persist(flaky, 1), 3);
   await assert.rejects(persist(() => assert.fail("down"), 1), /down/);
+});
+
+test("posts one issue a night, and updates it the second time", async (t) => {
+  const sandbox = createSandbox(tempDir(t));
+  const config = parseConfig(sandbox.raw, sandbox.root);
+  const file = reportFile(sandbox.root, "2026-12-22");
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, "first");
+  const url = await postIssue(config, "2026-12-22");
+  writeFileSync(file, "second");
+  assert.equal(await postIssue(config, "2026-12-22"), url);
+  assert.deepEqual(
+    sandbox.gh().issues!.map((issue) => [issue.title, issue.body]),
+    [["Nightjar morning report, 2026-12-22", "second"]],
+  );
 });
 
 test("keeps a second case away while a pull request is open or the merged fix is not here", async (t) => {

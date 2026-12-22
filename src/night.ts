@@ -4,7 +4,7 @@ import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { openCase, resumeCases, type CaseOptions } from "./case.ts";
-import { listCases, readCase, slugFor, type Case } from "./casefile.ts";
+import { listCases, readCase, slugFor } from "./casefile.ts";
 import type { Config } from "./config.ts";
 import { batchRunner, ledgerFile } from "./hunt.ts";
 import { openLedger, type Ledger } from "./ledger.ts";
@@ -12,6 +12,7 @@ import { lockNight } from "./lock.ts";
 import { createLogger, localDate, nightLog, timestamp, type Log } from "./logger.ts";
 import { within } from "./paths.ts";
 import { observe, openRegistry, refreshPullRequests, type Registry } from "./registry.ts";
+import { writeReport } from "./report.ts";
 import { headCommit, syncTarget } from "./target.ts";
 import { triage, type TestStats } from "./triage.ts";
 
@@ -28,6 +29,9 @@ export interface NightState {
   errors: string[];
   /** Tests the log has already said get no new case tonight. */
   passedOver: string[];
+  endedAt?: string;
+  /** The scheduled start this night is for, when `nightjar tick` started it. */
+  slot?: string;
 }
 
 const stateFile = (root: string): string => within(root, join("state", "night.json"));
@@ -41,7 +45,7 @@ export function readNight(root: string): NightState | undefined {
   }
 }
 
-function writeNight(root: string, state: NightState): void {
+export function writeNight(root: string, state: NightState): void {
   const file = stateFile(root);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(`${file}.tmp`, `${JSON.stringify(state, null, 2)}\n`);
@@ -49,7 +53,7 @@ function writeNight(root: string, state: NightState): void {
 }
 
 /** The night that was stopped with time left, or a new one of `hours`. */
-function startNight(root: string, hours: number, now: Date): NightState {
+export function startNight(root: string, hours: number, now: Date): NightState {
   const saved = readNight(root);
   if (saved && !saved.finished && Date.parse(saved.deadline) > now.getTime()) {
     return { ...saved, passedOver: saved.passedOver ?? [], restarts: [...saved.restarts, now.toISOString()] };
@@ -163,17 +167,6 @@ async function loop(shift: Shift): Promise<void> {
   }
 }
 
-export const reportFile = (root: string, night: string): string =>
-  within(root, join("runs", night, "morning-report.md"));
-
-function caseLines(cases: Case[]): string[] {
-  if (cases.length === 0) return ["None."];
-  return cases.map(({ testId, status, step, reason, pr }) => {
-    const detail = [pr?.url, reason].filter(Boolean).join(" ");
-    return `- ${status} (${step}): \`${testId}\`${detail ? ` ${detail}` : ""}`;
-  });
-}
-
 /** What the night's state, ledger and cases say about it. */
 function summary(config: Config, state: NightState) {
   const runs = openLedger(ledgerFile(config))
@@ -184,57 +177,28 @@ function summary(config: Config, state: NightState) {
   const cases = listCases(config.root).filter(
     (record) => record.status === "open" || record.updatedAt >= state.startedAt,
   );
-  return { runs, commit, flaky, cases };
-}
-
-/** A plain report; the next milestone replaces it. */
-export function writeReport(config: Config, state: NightState): string {
-  const { runs, commit, flaky, cases } = summary(config, state);
-  const list = (items: string[]): string[] => (items.length > 0 ? items.map((item) => `- ${item}`) : ["None."]);
-  const lines = [
-    `# Nightjar morning report, ${state.night}`,
-    "",
-    `${config.target.repo} at ${commit.slice(0, 12)}. Started ${timestamp(new Date(state.startedAt))}, ended ${timestamp(new Date())}.`,
-    "",
-    `Runs: ${runs.length}. Worker sessions: ${state.workerSessions}. Restarts: ${state.restarts.length}.`,
-    "",
-    "## Flaky tests",
-    "",
-    ...list(flaky.map((test) => `\`${test.id}\`: ${test.failures} failures in ${test.runs} runs`)),
-    "",
-    "## Cases",
-    "",
-    ...caseLines(cases),
-    "",
-    "## Regressions",
-    "",
-    ...list(state.regressions),
-    "",
-    "## Restarts and errors",
-    "",
-    ...list([...state.restarts.map((at) => `restarted ${timestamp(new Date(at))}`), ...state.errors]),
-  ];
-  const file = reportFile(config.root, state.night);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${lines.join("\n")}\n`);
-  return file;
+  return { runs, flaky, cases };
 }
 
 /** Refuses to start while another night is alive in this folder. */
-export async function runNight(config: Config, hours: number): Promise<void> {
+export async function withNightLock(config: Config, shift: (takenFrom?: string) => Promise<void>): Promise<void> {
   const lock = lockNight(config.root);
   // A signal ends the process without returning here.
   process.on("exit", lock.release);
   try {
-    await runShift(config, hours, lock.takenFrom);
+    await shift(lock.takenFrom);
   } finally {
     process.off("exit", lock.release);
     lock.release();
   }
 }
 
-async function runShift(config: Config, hours: number, takenFrom?: string): Promise<void> {
-  const state = startNight(config.root, hours, new Date());
+export async function runNight(config: Config, hours: number): Promise<void> {
+  await withNightLock(config, (takenFrom) => runShift(config, startNight(config.root, hours, new Date()), takenFrom));
+}
+
+/** Runs a night to its end. The caller holds the night's lock. */
+export async function runShift(config: Config, state: NightState, takenFrom?: string): Promise<void> {
   const save = (): void => writeNight(config.root, state);
   save();
   const log = createLogger(nightLog(config.root, state.night));
@@ -265,8 +229,9 @@ async function runShift(config: Config, hours: number, takenFrom?: string): Prom
     }
     await loop({ config, state, ledger, registry, log, options, save });
     state.finished = true;
+    state.endedAt = new Date().toISOString();
     save();
-    log("report", writeReport(config, state));
+    log("report", await writeReport(config, state));
     log("night", "done");
   } finally {
     release();

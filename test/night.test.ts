@@ -9,7 +9,8 @@ import { listCases } from "../src/casefile.ts";
 import { parseConfig } from "../src/config.ts";
 import { ledgerFile } from "../src/hunt.ts";
 import { openLedger } from "../src/ledger.ts";
-import { formatRegistry, formatStatus, readNight, reportFile, runNight } from "../src/night.ts";
+import { formatRegistry, formatStatus, readNight, runNight } from "../src/night.ts";
+import { reportFile } from "../src/report.ts";
 import { openRegistry } from "../src/registry.ts";
 import { quiet, tempDir } from "./helpers.ts";
 
@@ -35,7 +36,10 @@ test("hunts, takes one case to its pull request, and remembers it the next night
   const state = readNight(root)!;
   assert.deepEqual([state.finished, state.workerSessions, state.restarts], [true, 3, []]);
   const report = readFileSync(reportFile(root, state.night), "utf8");
-  assert.match(report, /verified \(record\): `test\/zone\.test\.js::zone > holds` https:/);
+  assert.match(report, /\| zone > holds +\| \d+\/\d+ .*\| fix proposed +\| https:/);
+  assert.match(report, /Worker sessions used: 3 \(1 detective, 1 fixer, 1 reviewer\)/);
+  assert.match(report, /Review https:\S+ for `test\/zone\.test\.js::zone > holds`\. SonarQube passed it\./);
+  assert.match(report, /Nothing went wrong\.[\s\S]*Shift ended at /);
   assert.match(formatStatus(config), /finished\nruns done: \d+\nflaky tests found: 1[\s\S]*verified +record/);
   assert.match(await formatRegistry(config), /fix-proposed[\s\S]*time zone: The code reads[\s\S]*pull\/1 \(open\)/);
   const runs = openLedger(ledgerFile(config)).read().map((record) => record.run);

@@ -28,6 +28,8 @@ export interface Config {
   sonar: { waitMinutes: number; pollSeconds: number };
   verify: { testRuns: number; suiteRuns: number };
   guard: { maxTimeoutMs: number };
+  /** When `nightjar tick` starts a shift, in local time, and for how long. */
+  schedule: { at: string; hours: number };
   worker: { command: string[]; timeoutSeconds: number; outputSchema: boolean };
 }
 
@@ -187,6 +189,15 @@ function parseThresholds(value: unknown): Thresholds {
   return thresholds;
 }
 
+function parseSchedule(value: unknown): Config["schedule"] {
+  const raw = object(value ?? {}, "schedule");
+  const at = text(raw.at ?? "23:00", "schedule.at");
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) fail("schedule.at", 'a time such as "23:00"');
+  const hours = positive(raw.hours ?? 6, "schedule.hours");
+  if (hours > 23) fail("schedule.hours", "23 or less");
+  return { at, hours };
+}
+
 export function parseConfig(value: unknown, root: string): Config {
   const raw = object(value, "(root)");
   const target = object(raw.target, "target");
@@ -230,6 +241,7 @@ export function parseConfig(value: unknown, root: string): Config {
       suiteRuns: count(verify.suiteRuns ?? 5, "verify.suiteRuns"),
     },
     guard: { maxTimeoutMs: positive(guard.maxTimeoutMs ?? 10_000, "guard.maxTimeoutMs") },
+    schedule: parseSchedule(raw.schedule),
     worker: parseWorker(raw.worker, process.env.NIGHTJAR_WORKER),
     tools: parseTools(raw.tools),
   };

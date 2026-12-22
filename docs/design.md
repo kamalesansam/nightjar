@@ -38,7 +38,7 @@ Omega has no model key in this project. Every step that needs a model is a Tirio
 - A checkpoint saver on the `workflow.checkpointed` event: write to a temp file, then rename, so a kill in the middle of a write keeps the previous checkpoint. `runner.resume` continues from it.
 - `SubagentSupervisor`, `FileSubagentSessionStore`, `createShellSubagentProfile` and `LocalSandbox({ inheritEnv: false })` for the Tirion workers. The task goes to the worker on stdin. The worker gets no variables from the parent beyond the basics, so no key can leak to it.
 - `@future-agi/omega-memory` for the registry of known flaky tests across nights.
-- The nightly schedule from cookbook recipe 41: a schedule file, `durable-task due-run` and a worker, so a repeated or late trigger still runs a night at most once.
+- The nightly schedule after cookbook recipe 41: a schedule file and Omega's durable-task due state, so a repeated or late trigger still runs a night at most once. `nightjar tick` runs the night itself, with no queue or separate worker.
 
 References in the Omega repository: `examples/cookbook/39-crash-safe-workflow`, `41-nightly-scheduled-agent`, `45-triage-handoff-desk`, `46-planner-solver-verifier-team`, `52-supervise-cli-subagents`.
 

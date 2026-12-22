@@ -1,76 +1,169 @@
 # Nightjar
 
-A night crew for flaky tests.
+A night crew for flaky tests. Nightjar reruns a repository's test suite for hours and finds the tests that pass and fail on the same commit. A coding agent explains and fixes each one, a fix is accepted only after repeated green runs and a SonarQube check, and in the morning there is a short report that also says what went wrong.
 
-Nightjar reruns a repository's test suite for hours, finds the tests that pass and fail on the same commit, has a coding agent explain and fix each one, and accepts a fix only after repeated green runs and a passing SonarQube check. In the morning it leaves a short report that also says what went wrong.
+Built for the [Night Shift hackathon](https://www.wemakedevs.org/hackathons/nightshift), 17 to 23 December 2026. The design is in [docs/design.md](docs/design.md).
 
-Built for the [Night Shift hackathon](https://www.wemakedevs.org/hackathons/nightshift), 17 to 23 December 2026.
+## A morning report
 
-## Status
+Cut from the report of a real 30 minute night on 22 December 2026:
 
-Under construction during the event. The design is in [docs/design.md](docs/design.md), and the prompts used to build it are in [docs/prompts](docs/prompts), in order.
+```
+# Nightjar morning report, 2026-12-22
 
-## Commands
+kamalesansam/nightjar-sample-shop at a0309e6604fe. The shift started 2026-12-22 13:22:07 and ended 2026-12-22 13:52:07 (UTC+05:30).
+We reran the suite 276 times, found 6 flaky tests, opened 1 pull request and gave up on 2 tests.
 
-- `nightjar night --hours H`: run unattended for H hours. It resumes unfinished cases, then reruns the suite batch by batch and opens one case at a time.
-- `nightjar status`: runs done, flaky tests found, cases and their steps, time left.
-- `nightjar registry`: the flaky tests Nightjar remembers across nights.
-- `nightjar hunt --runs N`: rerun the target's suite and record every result.
-- `nightjar triage`: show the flaky and broken tests of the current commit.
-- `nightjar case open <test-id>`: take one flaky test from diagnosis to pull request. The workers are headless Tirion.
-- `nightjar case list`: every case with its status and current step.
-- `nightjar case resume`: resume every unfinished case.
+## While you slept
+- Worker sessions used: 11 (3 detective, 7 fixer, 1 reviewer)
+- Total machine time: 6 min 39 s (test runs 2 min 40 s, workers 3 min 34 s, verification 25 s)
 
-The config file must be inside the folder you run `nightjar` from, and the target must be inside the config folder's parent. Commands are found on your `PATH` at start-up. Child processes get a shorter `PATH`: the folders of those tools and the system folders.
+## Flaky tests            (3 of 6 rows, fewer columns)
+| Test                                        | Failed | Fails under    | Status        |
+| stock reserver > gives the stock back ...   | 82/276 | shuffled order | fix proposed  |
+| api > lists the products                    | 73/276 | shuffled order | needs a human |
+| notifier > delivers a burst of messages ... | 33/276 | load on        | not taken up  |
 
-For a tool that lives somewhere else, give its absolute path in the config, such as `"tools": { "gh": "/opt/tools/bin/gh" }`. It must be an executable file, and it comes before `PATH`. `node` is always the one Nightjar runs on.
+## What went wrong
+- 13:22:38 We were restarted. We resumed `test/discounts.test.ts::...` at the fix step, and the hunt went on at run 7.
 
-The environment variable `NIGHTJAR_WORKER`, a JSON array, replaces the worker command of the config. The tests use it, or the config, to run a stand-in that calls no model.
+## Needs you
+- Review https://github.com/kamalesansam/nightjar-sample-shop/pull/1 for `test/stock.test.ts::...`. SonarQube passed it.
+```
 
-## A case
+## How a night works
+
+| Role | Runs as | Job |
+| --- | --- | --- |
+| Runner | tool step, no model | Reruns the suite with a new seed, time zone, load and order, and records every result |
+| Detective | Tirion worker, read only | Names the cause and a fix plan |
+| Fixer | Tirion worker in a git worktree | Makes the smallest change that removes the cause |
+| Reviewer | Tirion worker, read only | Reads the diff against the evidence and approves or rejects it |
+| Verifier | tool steps, no model | Checks the guard rules, reruns the test and the suite, pushes, opens the pull request, waits for SonarQube |
+| Reporter | tool step, no model | Writes the morning report |
+
+One case is one workflow run:
 
 `collect_evidence`, `diagnose`, `prepare_worktree`, `fix`, `guard`, `review`, `verify`, `commit_push`, `open_pr`, `sonar_check`, `record`.
 
-A fix that fails the guard rules, the Reviewer or verification gets one more attempt. So does a pull request whose SonarQube check fails: the second fix is a new commit on the same branch. There are at most two attempts. A check that times out (20 minutes) or never appears leaves the pull request open and the case `needs-human`. Nightjar never force-pushes, merges or closes a pull request.
+A fix that fails the guard rules, the Reviewer, verification or SonarQube gets one more attempt. A second failure ends the case as `needs-human`, with the evidence kept in `state/cases/<id>/`. A SonarQube check that times out (20 minutes) or never appears also ends it that way, and leaves the pull request open. A test that fails every time is broken, not flaky: it is reported and left alone.
 
-In a suite run of `verify`, the case's test must pass, and another test may fail only if the ledger already marks it flaky on the base commit. The case records which ones did.
+## Why a team could leave it running
 
-## A night
+| Rule | Enforced in |
+| --- | --- |
+| A case opens only with enough evidence: a failure and five passes on one commit, or a 1% to 99% failure rate over 20 runs (both set in the config) | [src/triage.ts](src/triage.ts) |
+| No fix may delete or skip a test, remove assertions from the flaky test, add a retry or raise a timeout past the cap | [src/guard.ts](src/guard.ts) |
+| A second worker reviews every diff, and a review that cannot be read approves nothing | [src/case.ts](src/case.ts) |
+| The test passes 40 runs in a row, then in 5 suite runs no other test may fail unless it was already known to be flaky | [src/verify.ts](src/verify.ts) |
+| Only `nightjar/<test>` branches, never a force-push, never a merge | [src/publish.ts](src/publish.ts) |
+| At most two fix attempts per case and a cap on worker sessions per night | [src/case.ts](src/case.ts), [src/night.ts](src/night.ts) |
+| Workers get no shell, no network tools and none of your environment beyond `PATH` and `USER` | [src/worker.ts](src/worker.ts) |
+| Restarts, failed fixes and timed out checks are in the report, with times | [src/report.ts](src/report.ts) |
 
-Only one night runs at a time in a folder. `state/night.lock` names the running process and when it started. A second night refuses to start while that process is alive, and takes over the lock of one that is gone, with a line in the log.
+This is not a security boundary around your machine:
 
-No new case opens when less than `budgets.reserveMinutes` (25) is left, or when the night's `budgets.workerSessions` cannot cover one. No run starts after the time is up, but a case that is under way finishes. A night that was stopped, even with `kill -9`, and started again before its end keeps its end time and picks up each case at the step that was in flight. SIGINT and SIGTERM stop it between two writes. Each night writes `runs/<date>/night-shift.log` and `morning-report.md`.
+- Nightjar runs the target's tests and install command with your rights.
+- A worker's reads are not limited.
+- The Fixer runs with `--access workspace --prompt-permission-mode fail-on-ask`, so a write outside its worktree is refused. Allow rules in your own Tirion settings widen what it may write.
+- The Detective and the Reviewer run in `--mode ask` and their permission requests are granted. Their mode and the denied tools are what hold them.
+- A tool added by a later Tirion release is not denied until it is added to the list in [src/worker.ts](src/worker.ts).
 
-Nightjar does not pull the target. After you merge one of its pull requests, pull the target, so that a test that flakes again is reported as a regression.
+## Quick start
 
-To see a kill and a restart, with no model and no GitHub:
+Requirements:
+
+- macOS or Linux, Node 22.18 or later, npm and git.
+- [GitHub CLI](https://cli.github.com) `gh`, signed in, with push rights on the target.
+- Tirion, signed in to a model.
+- A target repository with SonarQube checks on its pull requests, and a test command that writes JUnit XML.
+
+```sh
+npm install
+npm link        # puts `nightjar` on your PATH; `node src/cli.ts` works without it
+```
+
+Configure the target in [nightjar.config.json](nightjar.config.json): `target` (its path, GitHub `owner/name`, branch, source and test folders), `install`, and `test` (the whole suite, and `test.one` for a single test, with `{seed}`, `{junit}`, `{file}` and `{name}`). Clone the target beside this repository, on its branch and with no uncommitted changes. Then, from this folder:
+
+```sh
+nightjar night --hours 6
+```
+
+Other commands: `status`, `report [--issue]`, `registry`, `tick`, `hunt --runs N`, `triage`, `case open <test-id>`, `case list`, `case resume`. `nightjar report --issue` posts the last night's report as an issue on the target, one per night, and updates it if it is there.
+
+The config file must be inside the folder you run `nightjar` from, and the target must be inside that folder's parent. Programs are found on your `PATH`. For one that lives elsewhere, give its absolute path in the config, such as `"tools": { "gh": "/opt/tools/bin/gh" }`. Optional environment settings are in [.env.example](.env.example). Nightjar does not pull the target: pull it yourself after you merge a fix, so that a test that flakes again is reported as a regression.
+
+## Running every night
+
+`nightjar tick` starts tonight's shift if it is due and has not run, and does nothing otherwise. The time and length are `schedule` in the config (23:00 local, 6 hours). `state/nightly.schedule.json` remembers the last night that ran. A late tick gets only the time left in the shift, and a tick that finds a scheduled night stopped half way resumes it. So it is safe to call every 15 minutes.
+
+Nightjar installs no schedule. Use one of these, with your own paths. Cron and launchd start with a short `PATH`, so give one that holds `node`, `npm`, `git`, `gh` and `tirion`. Both write to `state/tick.log`, so make the `state` folder first.
+
+Cron, one line:
+
+```
+*/15 * * * * cd /path/to/nightjar && PATH=/opt/homebrew/bin:/usr/bin:/bin node src/cli.ts tick >> state/tick.log 2>&1
+```
+
+LaunchAgent, as `~/Library/LaunchAgents/dev.nightjar.tick.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.nightjar.tick</string>
+  <key>WorkingDirectory</key><string>/path/to/nightjar</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>src/cli.ts</string>
+    <string>tick</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin</string></dict>
+  <key>StartInterval</key><integer>900</integer>
+  <key>StandardOutPath</key><string>/path/to/nightjar/state/tick.log</string>
+  <key>StandardErrorPath</key><string>/path/to/nightjar/state/tick.log</string>
+</dict>
+</plist>
+```
+
+## Restart behaviour
+
+A night that is stopped, even with `kill -9`, and started again before its end keeps its end time. A run counts only once its ledger line is written, each case continues at the step that was in flight, and finished steps do not run again. SIGINT and SIGTERM stop it between two writes. Only one night runs in a folder at a time.
+
+To watch a kill and a restart with a throwaway target, no model and no GitHub:
 
 ```sh
 node scripts/pull-the-plug.ts
 ```
 
-With `--real` it does the same with the config of the current folder, real workers and real pull requests.
+With `--real` it uses the config of the current folder, real workers and real pull requests.
 
-## What confines the workers
+## How it uses Omega
 
-No worker has a shell. The Detective, the Fixer and the Reviewer read files, the Fixer also edits files in its worktree, and Nightjar runs every test itself in `verify`. Each worker is started with `--deny-tool` for the shell and for every other tool that runs commands, starts another agent or reaches the network (the list is in [src/worker.ts](src/worker.ts)), and with `--no-subagents`.
+| Piece | Where |
+| --- | --- |
+| `defineWorkflow`, `toolStep`, `AgentWorkflowRunner` for the hunt and the case | [src/hunt.ts](src/hunt.ts), [src/case.ts](src/case.ts) |
+| A checkpoint saved on `workflow.checkpointed`, and `runner.resume` | [src/hunt.ts](src/hunt.ts), [src/case.ts](src/case.ts) |
+| `SubagentSupervisor`, `FileSubagentSessionStore`, `createShellSubagentProfile`, `LocalSandbox` for the workers | [src/worker.ts](src/worker.ts) |
+| `FileMemoryStore` of `omega-memory` for the flaky tests remembered across nights | [src/registry.ts](src/registry.ts) |
+| `omegaDurableTaskScheduleDueState` for the nightly schedule, after cookbook recipe 41 | [src/schedule.ts](src/schedule.ts) |
 
-The Fixer runs with `-C <worktree> --access workspace --prompt-permission-mode fail-on-ask`. Tirion's access rules then allow work inside the worktree, and anything that needs an approval is refused and ends the attempt. In a test with `fail-on-ask`, its edit tool was refused a write outside the folder. The last option matters: with `auto-approve-ask`, `--access workspace` approved writes outside the folder.
+## How it uses Tirion and SonarQube
 
-This is not a security boundary around the machine:
+- Every change to target code is made by a headless Tirion worker ([src/worker.ts](src/worker.ts), with the instructions in [prompts](prompts)). Nightjar never edits target code itself.
+- A pull request counts as ready only when SonarQube's check on it passes, read with `gh pr checks` ([src/publish.ts](src/publish.ts)). A failed check goes back to the Fixer once, with its findings.
+- SonarQube Cloud also checks this repository.
 
-- It limits what the agent's tools may do, not what the target's own code does. Nightjar runs that code, the suite and the install command, with your user's rights.
-- It does not limit what can be read.
-- Allow rules in your own Tirion settings widen what may be written. They do not bring back a denied tool.
-- The list names the tools Nightjar knows. A Tirion release that adds one needs it added.
-- The Detective and the Reviewer run in `--mode ask` with `auto-approve-ask`, so a request of theirs for permission is granted. Their mode and the denied tools are what hold them.
+## The sample target
 
-## Tools used
+[kamalesansam/nightjar-sample-shop](https://github.com/kamalesansam/nightjar-sample-shop) is a small shop with flaky tests in it.
 
-- **Tirion**, Sonar's coding agent, writes the code and does every fix at run time.
-- **Omega**, Future AGI's agent framework, runs the crew: workflows, checkpoints, supervised workers and memory.
-- **SonarQube Cloud** checks this repository and every pull request Nightjar opens.
-- **Claude Code** wrote the design and the prompts, ran the Tirion sessions and checked their results.
+## Tools used to build it
+
+Tirion wrote the code. Claude Code wrote the design and the prompts in [docs/prompts](docs/prompts), ran the Tirion sessions and checked the results.
 
 ## Licence
 

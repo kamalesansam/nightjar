@@ -41,5 +41,6 @@
   "sonar": { "waitMinutes": 20, "pollSeconds": 30 },
   "verify": { "testRuns": 40, "suiteRuns": 5 },
   "guard": { "maxTimeoutMs": 10000 },
+  "schedule": { "at": "23:00", "hours": 6 },
   "worker": { "command": ["tirion"], "timeoutSeconds": 900, "outputSchema": false }
 }

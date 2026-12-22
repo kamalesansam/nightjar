@@ -1,17 +1,22 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { openCase, resumeCases } from "./case.ts";
 import { listCases, type Case } from "./casefile.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { hunt, ledgerFile } from "./hunt.ts";
 import { openLedger } from "./ledger.ts";
-import { formatRegistry, formatStatus, runNight } from "./night.ts";
+import { formatRegistry, formatStatus, readNight, runNight } from "./night.ts";
+import { postIssue, writeReport } from "./report.ts";
+import { tick } from "./schedule.ts";
 import { formatTriage } from "./table.ts";
 import { headCommit } from "./target.ts";
 import { childPath } from "./tools.ts";
 import { triage } from "./triage.ts";
 
 const USAGE = `usage: nightjar night --hours H [--config file]
+       nightjar tick [--config file]
+       nightjar report [--issue] [--config file]
        nightjar status [--config file]
        nightjar registry [--config file]
        nightjar hunt --runs N [--config file]
@@ -40,6 +45,16 @@ function printTriage(config: Config): void {
   console.log(formatTriage(result, config.settings));
 }
 
+/** The report of the last night, written again from its records. */
+async function reportCommand(config: Config, issue: boolean): Promise<void> {
+  const state = readNight(config.root);
+  if (!state) throw new Error("No night has run, so there is nothing to report.");
+  const file = await writeReport(config, state);
+  console.log(readFileSync(file, "utf8"));
+  console.log(`Written to ${file}`);
+  if (issue) console.log(`Issue: ${await postIssue(config, state.night)}`);
+}
+
 async function main(argv: string[]): Promise<void> {
   // Finds the tools at start-up, before any work.
   childPath();
@@ -49,6 +64,7 @@ async function main(argv: string[]): Promise<void> {
     options: {
       runs: { type: "string" },
       hours: { type: "string" },
+      issue: { type: "boolean", default: false },
       config: { type: "string", default: "nightjar.config.json" },
     },
   });
@@ -57,6 +73,8 @@ async function main(argv: string[]): Promise<void> {
   if (command === "triage") return printTriage(loadConfig(values.config));
   if (command === "status") return console.log(formatStatus(loadConfig(values.config)));
   if (command === "registry") return console.log(await formatRegistry(loadConfig(values.config)));
+  if (command === "tick") return tick(loadConfig(values.config));
+  if (command === "report") return reportCommand(loadConfig(values.config), values.issue);
   const hours = Number(values.hours);
   if (command === "night" && Number.isFinite(hours) && hours > 0) return runNight(loadConfig(values.config), hours);
   const runs = Number(values.runs);

@@ -30,6 +30,7 @@ export interface GhState {
   /** What each `pr checks` call answers, in turn; the last one repeats. */
   checks: Check[][];
   calls: string[];
+  issues?: { number: number; title: string; url: string; body: string }[];
 }
 
 const file = process.env.STAND_IN_GH!;
@@ -60,6 +61,16 @@ if (command === "pr list") {
   output = checks.length > 0 ? JSON.stringify(checks) : "";
   if (checks.some((check) => check.bucket === "pending")) exitCode = 8;
   else if (checks.length === 0 || checks.some((check) => check.bucket === "fail")) exitCode = 1;
+} else if (command === "issue list") {
+  output = JSON.stringify((state.issues ?? []).map(({ number, title, url }) => ({ number, title, url })));
+} else if (command === "issue create") {
+  const number = (state.issues?.length ?? 0) + 1;
+  const url = `https://github.example/owner/shop/issues/${number}`;
+  const body = readFileSync(option("--body-file"), "utf8");
+  state.issues = [...(state.issues ?? []), { number, url, title: option("--title"), body }];
+  output = url;
+} else if (command === "issue edit") {
+  state.issues![Number(args[2]) - 1]!.body = readFileSync(option("--body-file"), "utf8");
 } else if (args[0] === "api") {
   output = "Quality gate failed\n1 new code smell in src/zone.txt";
 } else {
