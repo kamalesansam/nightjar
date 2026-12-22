@@ -21,6 +21,12 @@ How Tirion runs without a screen (`tirion --help` has the full list):
 
 Keep the role instructions for the two workers in files under `prompts/` in this repository, not inline in code.
 
+## Carry-overs from milestone 1
+
+- The "fails only with <setting>" note appears from two failures on, which is noise. Require at least three failures, all under that one setting, and at least three passing runs under each other setting.
+- A worktree has no `node_modules`. Add an install command to the config (default `npm ci`) and run it in `prepare_worktree` when the worktree has no `node_modules` yet.
+- The sample target's history was rewritten after milestone 1, so its commit id changed. Start from an empty `state/`.
+
 ## The steps
 
 Each step is an Omega tool step in one workflow, run by `AgentWorkflowRunner` with the checkpoint saver from milestone 1. The checkpoint of a case lives in `state/cases/<id>/`.

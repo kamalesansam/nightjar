@@ -1,0 +1,29 @@
+{
+  "name": "nightjar",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A night crew for flaky tests",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "nightjar": "src/cli.ts"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=\"src/**/*.ts\" \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@future-agi/omega-core": "~1.9.0",
+    "@future-agi/omega-memory": "~1.9.0",
+    "@future-agi/omega-sdk": "~1.9.0",
+    "fast-xml-parser": "^5.12.1"
+  },
+  "devDependencies": {
+    "@types/node": "~26.6.0",
+    "typescript": "~7.1.2"
+  }
+}

@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { loadConfig, parseConfig } from "../src/config.ts";
+import { rawConfig, tempDir } from "./helpers.ts";
+
+test("loads the shipped config and resolves the target beside the repository", () => {
+  const config = loadConfig("nightjar.config.json");
+  assert.equal(config.target.path, resolve("../nightjar-sample-shop"));
+  assert.deepEqual(config.test.command, ["npm", "run", "test:junit"]);
+  assert.deepEqual(config.settings.load, [false, true]);
+});
+
+const invalid: [string, (raw: any) => void, RegExp][] = [
+  ["a missing section", (raw) => delete raw.target, /"target" must be an object/],
+  ["an empty path", (raw) => (raw.target.path = ""), /"target.path" must be a non-empty string/],
+  ["a bad slug", (raw) => (raw.target.repo = "shop"), /"target.repo" must be a GitHub slug/],
+  ["a command that is a string", (raw) => (raw.test.command = "npm test"), /"test.command" must be a non-empty array/],
+  ["a template without {junit}", (raw) => delete raw.test.env.JUNIT_FILE, /uses \{junit\}/],
+  ["an unknown time zone", (raw) => (raw.settings.timeZones = ["Mars/Base"]), /not "Mars\/Base"/],
+  ["a load that is not a flag", (raw) => (raw.settings.load = ["on"]), /"settings.load\[0\]" must be true or false/],
+  ["a fractional batch", (raw) => (raw.batchSize = 1.5), /"batchSize" must be a whole number/],
+  ["a rate above 1", (raw) => (raw.thresholds.maxRate = 99), /"thresholds.maxRate" must be a number from 0 to 1/],
+  ["crossed rates", (raw) => (raw.thresholds.minRate = 1), /no higher than thresholds.maxRate/],
+  ["a zero budget", (raw) => (raw.budgets.huntMinutes = 0), /"budgets.huntMinutes" must be a number above 0/],
+];
+
+for (const [name, spoil, message] of invalid) {
+  test(`rejects ${name}`, () => {
+    const raw = rawConfig();
+    spoil(raw);
+    assert.throws(() => parseConfig(raw, "/root"), message);
+  });
+}
+
+test("says which file cannot be read", (t) => {
+  const file = join(tempDir(t), "nightjar.config.json");
+  assert.throws(() => loadConfig(file), /cannot read .*nightjar.config.json/);
+  writeFileSync(file, "{ nope");
+  assert.throws(() => loadConfig(file), /cannot read/);
+});

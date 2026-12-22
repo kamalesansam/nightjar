@@ -1,0 +1,27 @@
+{
+  "target": {
+    "path": "../nightjar-sample-shop",
+    "repo": "kamalesansam/nightjar-sample-shop",
+    "branch": "main"
+  },
+  "test": {
+    "command": ["npm", "run", "test:junit"],
+    "env": { "SEED": "{seed}", "JUNIT_FILE": "{junit}" }
+  },
+  "settings": {
+    "timeZones": ["UTC", "Asia/Kolkata", "America/Los_Angeles"],
+    "load": [false, true]
+  },
+  "batchSize": 6,
+  "thresholds": {
+    "minFailures": 1,
+    "minPasses": 5,
+    "minRuns": 20,
+    "minRate": 0.01,
+    "maxRate": 0.99
+  },
+  "budgets": {
+    "runTimeoutSeconds": 300,
+    "huntMinutes": 360
+  }
+}
