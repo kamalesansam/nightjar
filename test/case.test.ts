@@ -13,7 +13,7 @@ import { openLedger } from "../src/ledger.ts";
 import { headCommit } from "../src/target.ts";
 import { openRegistry } from "../src/registry.ts";
 import type { Step } from "./fixtures/stand-in-worker.ts";
-import { quiet, runRecord, tempDir } from "./helpers.ts";
+import { assertInOrder, assertOnOneLine, quiet, runRecord, tempDir } from "./helpers.ts";
 
 const CLI = resolve("src/cli.ts");
 
@@ -79,9 +79,10 @@ test("takes a case to verified and leaves the target alone", async (t) => {
   assert.deepEqual([record.sonar, record.pr?.number], ["passed", 1]);
   const [pr] = gh().prs;
   assert.deepEqual([gh().prs.length, pr!.head, pr!.base], [1, `nightjar/${id}`, "main"]);
-  assert.match(pr!.body, /coding agent made this change\. A human should review[\s\S]*\| America\/Los_Angeles \| 2 \| 2 \| 100% \|/);
-  assert.match(pr!.body, /time zone[\s\S]*the zone[\s\S]*3 test runs, 2 suite runs/);
-  assert.match(pushed("log", "-1", "--format=%B"), /zone > holds[\s\S]*Cause: The code[\s\S]*3 test runs, 2 suite runs passed/);
+  assertInOrder(pr!.body, "coding agent made this change. A human should review", "| America/Los_Angeles | 2 | 2 | 100% |");
+  assertInOrder(pr!.body, "time zone", "the zone", "3 test runs, 2 suite runs");
+  const message = pushed("log", "-1", "--format=%B");
+  assertInOrder(message, "zone > holds", "Cause: The code", "3 test runs, 2 suite runs passed");
   assert.equal((await openRegistry(root).get(TEST_ID))!.status, "fix-proposed");
   assert.deepEqual([detective.role, detective.task.evidence.failures, detective.task.evidence.passes], ["detective", 2, 6]);
   assert.equal(fixer.task.diagnosis.category, "time zone");
@@ -93,7 +94,7 @@ test("takes a case to verified and leaves the target alone", async (t) => {
   const branch = execFileSync("git", ["-C", worktree, "branch", "--show-current"], { encoding: "utf8" });
   assert.equal(branch.trim(), `nightjar/${id}`);
   const sessions = readFileSync(join(root, "state", "subagent-sessions.json"), "utf8");
-  assert.match(sessions, /nightjar-detective[\s\S]*nightjar-fixer/);
+  assertInOrder(sessions, "nightjar-detective", "nightjar-fixer");
   assert.ok(existsSync(join(root, "state", "cases", id, "checkpoint.json")));
   assert.deepEqual(listCases(root).map((entry) => entry.status), ["verified"]);
 });
@@ -120,7 +121,7 @@ test("ends needs-human after a second failure, from verify or from the worker", 
 
   assert.equal(record.status, "needs-human");
   assert.match(record.reason!, /answer is unusable/);
-  assert.match(calls()[3].task.previousFailure, /test run 1 of 3 \(America\/Los_Angeles.*wrong zone/);
+  assertOnOneLine(calls()[3].task.previousFailure, "test run 1 of 3 (America/Los_Angeles", "wrong zone");
 });
 
 test("says in plain words that a worker was cancelled for asking permission", async (t) => {
@@ -144,7 +145,7 @@ test("counts a Reviewer's rejection like a guard failure", async (t) => {
 
   assert.deepEqual(roles(), ["detective", "fixer", "reviewer", "fixer", "reviewer"]);
   assert.match(calls()[3].task.previousFailure, /Reviewer rejected the fix: A loose assertion\./);
-  assert.match(record.reason!, /Reviewer rejected.*unusable/);
+  assertOnOneLine(record.reason!, "Reviewer rejected", "unusable");
   assert.deepEqual([record.status, gh().prs], ["needs-human", []]);
 });
 

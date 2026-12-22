@@ -11,7 +11,7 @@ import { openLedger } from "../src/ledger.ts";
 import { openRegistry } from "../src/registry.ts";
 import { postSoakComments, soakBatch, type Soaking } from "../src/soak.ts";
 import { headCommit } from "../src/target.ts";
-import { quiet, runRecord, tempDir } from "./helpers.ts";
+import { assertInOrder, assertOnOneLine, quiet, runRecord, tempDir } from "./helpers.ts";
 
 const SINCE = "2000-01-01T00:00:00.000Z";
 
@@ -51,9 +51,9 @@ test("runs as often as the failure rate asks, and says what that proves", async 
   // 1 failure in the 10 runs under the failing settings, not in all 20.
   assert.deepEqual([rate, needed, done, capped], [0.1, 29, 29, false]);
   assert.ok(chance < 0.05);
-  const sentence = /used to fail on 10% of runs\. It passed 29 runs in a row\..*about 1 time in 21\./;
-  assert.match(record().verification!.summary, sentence);
-  assert.match(gh().prs[0]!.body, sentence);
+  const sentence = ["used to fail on 10% of runs. It passed 29 runs in a row.", "about 1 time in 21."];
+  assertOnOneLine(record().verification!.summary, ...sentence);
+  assertOnOneLine(gh().prs[0]!.body, ...sentence);
   assert.match(gh().prs[0]!.body, /29 test runs, 2 suite runs/);
 });
 
@@ -74,7 +74,7 @@ test("says in the case and the pull request when the cap bites", async (t) => {
   output.mock.restore();
 
   assert.deepEqual([record.verification!.done, record.verification!.capped], [4, true]);
-  assert.match(sandbox.gh().prs[0]!.body, /about 66% of the time\..*takes 29 runs.*stops at 4 runs/);
+  assertOnOneLine(sandbox.gh().prs[0]!.body, "about 66% of the time.", "takes 29 runs", "stops at 4 runs");
 });
 
 test("soaks an open fix, counting each run once, and keeps one comment a night", async (t) => {
@@ -92,7 +92,7 @@ test("soaks an open fix, counting each run once, and keeps one comment a night",
   assert.match(soakLine(record())!, /^soak: 4 runs, 0 failures, last \d{4}-/);
   const [comment, ...more] = gh().comments!;
   assert.deepEqual(more, []);
-  assert.match(comment!.body, /Soak runs: 4\. Failures: 0\.[\s\S]*It passed 33 runs/);
+  assertInOrder(comment!.body, "Soak runs: 4. Failures: 0.", "It passed 33 runs");
 });
 
 test("marks a fix that fails in the soak, keeps the output and stops", async (t) => {
@@ -109,7 +109,7 @@ test("marks a fix that fails in the soak, keeps the output and stops", async (t)
   assert.ok(existsSync(join(config.root, "state", "cases", record().id, "soak", "failure.log")));
   assert.equal((await soaking.registry.get(TEST_ID))!.status, "needs-human");
   assert.ok(lines.some((line) => /the fix did not hold/.test(line)));
-  assert.match(gh().comments![0]!.body, /Failures: 1[\s\S]*did not hold[\s\S]*wrong zone/);
+  assertInOrder(gh().comments![0]!.body, "Failures: 1", "did not hold", "wrong zone");
 });
 
 test("counts no run that says nothing, and leaves that fix alone for the night", async (t) => {

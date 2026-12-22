@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { chancePassing, luckSentence, percent, planRuns, runsNeeded } from "../src/luck.ts";
 import { relativePaths } from "../src/paths.ts";
+import { assertOnOneLine } from "./helpers.ts";
 
 const LIMITS = { testRuns: 40, maxTestRuns: 600, maxLuck: 0.05 };
 
@@ -46,7 +47,7 @@ test("says it in plain words", () => {
     luckSentence(0.001, 600, 0.05),
     /about 55% of the time\. Bringing that chance under 5% takes 2995 runs in a row\.$/,
   );
-  assert.match(luckSentence(1, 40, 0.05), /fail on 100% of runs.*that could not happen\.$/);
+  assertOnOneLine(luckSentence(1, 40, 0.05), "fail on 100% of runs", /that could not happen\.$/);
   assert.match(luckSentence(0.5, 40, 0.05), /less than 1 time in a million\.$/);
   assert.equal(percent(2 / 3), "67%");
 });

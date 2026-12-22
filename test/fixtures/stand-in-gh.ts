@@ -74,7 +74,10 @@ if (command === "pr list") {
   state.issues![Number(args[2]) - 1]!.body = readFileSync(option("--body-file"), "utf8");
 } else if (args[0] === "api" && args.some((arg) => /\/comments(\/\d+)?$/.test(arg))) {
   const path = args.find((arg) => arg.startsWith("repos/"))!;
-  const target = Number(/(\d+)(?:\/comments)?$/.exec(path)![1]);
+  // `.../issues/<pr>/comments` or `.../issues/comments/<id>`: the number is the last part that is one.
+  const parts = path.split("/");
+  if (parts.at(-1) === "comments") parts.pop();
+  const target = Number(parts.at(-1));
   const field = args.find((arg) => arg.startsWith("body=@"));
   state.comments ??= [];
   if (!field) {

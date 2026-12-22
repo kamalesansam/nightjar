@@ -11,7 +11,7 @@ import { postIssue, reportFile } from "../src/report.ts";
 import type { TestStats } from "../src/triage.ts";
 import { verifyFix } from "../src/verify.ts";
 import { prepareWorktree } from "../src/worktree.ts";
-import { rawConfig, runRecord, tempDir } from "./helpers.ts";
+import { assertOnOneLine, rawConfig, runRecord, tempDir } from "./helpers.ts";
 
 /** A suite with the case's test `a` and another test that fails when its file says so. */
 const SUITE = `
@@ -58,11 +58,11 @@ else require("node:fs").writeFileSync("other-fails", "");\n${SUITE}`);
   assert.deepEqual(known.passed && known.knownFailures, ["t.js::b"]);
 
   const unknown = await verify([]);
-  assert.match(unknown.passed ? "" : unknown.reason, /suite run 1 of 2.*t\.js::b failed/);
+  assertOnOneLine(unknown.passed ? "" : unknown.reason, "suite run 1 of 2", "t.js::b failed");
 
   writeFileSync(join(worktree, "a-fails"), "");
   const own = await verify(["t.js::a", "t.js::b"]);
-  assert.match(own.passed ? "" : own.reason, /test run 1 of 1.*t\.js::a failed/);
+  assertOnOneLine(own.passed ? "" : own.reason, "test run 1 of 1", "t.js::a failed");
 });
 
 test("pushes once, never by force, and only the paths it is given", (t) => {

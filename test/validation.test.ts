@@ -9,7 +9,7 @@ import { stripComments } from "../src/guard.ts";
 import { fileName, within } from "../src/paths.ts";
 import { childPath, resolveTool } from "../src/tools.ts";
 import { checkTestId, isBranch, isRepoSlug } from "../src/values.ts";
-import { rawConfig, tempDir } from "./helpers.ts";
+import { rawConfig, saying, tempDir } from "./helpers.ts";
 
 test("keeps a path inside its base, following links", (t) => {
   const dir = realpathSync(tempDir(t));
@@ -71,11 +71,11 @@ test("refuses config values that lead elsewhere or read as options", () => {
 test("refuses a config file outside the working folder", (t) => {
   const file = join(tempDir(t), "nightjar.config.json");
   writeFileSync(file, JSON.stringify(rawConfig()));
-  assert.throws(() => loadConfig(file), /cannot read .*is outside/);
+  assert.throws(() => loadConfig(file), saying("cannot read ", "is outside"));
   t.mock.method(process, "cwd", () => dirname(file));
   assert.equal(loadConfig(file).batchSize, 2);
   writeFileSync(file, "{ nope");
-  assert.throws(() => loadConfig(file), /cannot read .*JSON/);
+  assert.throws(() => loadConfig(file), saying("cannot read ", "JSON"));
 });
 
 test("refuses a test id that is not one, or names a file outside the target", async (t) => {

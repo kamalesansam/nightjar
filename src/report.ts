@@ -14,6 +14,7 @@ import type { NightState } from "./night.ts";
 import { relativePaths, within } from "./paths.ts";
 import { gh, persist } from "./publish.ts";
 import { triage, type TestStats } from "./triage.ts";
+import { withoutTrailing } from "./values.ts";
 
 export interface ReportCase extends Case {
   /** The category of the diagnosis, when there is one. */
@@ -86,8 +87,15 @@ export function shortReason(reason: string): string {
     const role = /the (\w+) worker/.exec(reason)?.[1] ?? "model";
     return `the ${role} worker was cancelled: it asked for a permission that nobody was there to give`;
   }
-  const line = reason.replaceAll(/\s*[—–]\s*/g, ", ").replaceAll(/\s+/g, " ").trim();
+  // White space is collapsed first, so that a dash has at most one space on each side.
+  const line = reason.replaceAll(/\s+/g, " ").replaceAll(/ ?[—–] ?/g, ", ").trim();
   return line.length > REASON_LENGTH ? `${line.slice(0, REASON_LENGTH).trimEnd()}...` : line;
+}
+
+/** What comes before the last `marker`, when there is something. */
+function textBefore(text: string, marker: string): string | undefined {
+  const at = text.lastIndexOf(marker);
+  return at > 0 ? text.slice(0, at) : undefined;
 }
 
 function parseLog(log: string): Line[] {
@@ -169,7 +177,7 @@ function flakySection(night: Night): string[] {
   });
   const passedOver = ids.filter((id) => !records.cases.some((record) => record.testId === id));
   const why = new Set(
-    lines.flatMap((line) => /^(.+), no new case for /.exec(line.step === "night" ? line.message : "")?.[1] ?? []),
+    lines.flatMap((line) => (line.step === "night" ? (textBefore(line.message, ", no new case for ") ?? []) : [])),
   );
   const note =
     passedOver.length > 0 && why.size > 0
@@ -244,13 +252,15 @@ function logFailures({ records, lines }: Night): { at: number; text: string }[] 
     }
     const what = failure(line);
     if (what) found.push({ at: line.at, text: current ? `\`${testOf(current)}\`. ${what}` : what });
-    const [, id, step, reason] = /^(\S+) stopped at (\S+): (.*)$/.exec(line.step === "case" ? line.message : "") ?? [];
+    const [, id, step, reason] = /^(\S+) stopped at (\w+): (.*)$/.exec(line.step === "case" ? line.message : "") ?? [];
     if (id) {
       stopped.add(testOf(id));
       found.push({ at: line.at, text: `\`${testOf(id)}\`. The case stopped at ${step}: ${shortReason(reason!)}` });
     }
     if (line.step !== "night") continue;
-    const [, test] = /^case for (.+) stopped: /.exec(line.message) ?? [];
+    const test = line.message.startsWith("case for ")
+      ? textBefore(line.message.slice("case for ".length), " stopped: ")
+      : undefined;
     const unexplained = test && !stopped.has(test);
     const resume = line.message.startsWith("resume failed: ") && stopped.size === 0;
     if (unexplained || resume || line.message.startsWith("batch failed: ")) {
@@ -290,7 +300,7 @@ function needsYou({ cases, soaked }: Night): string[] {
       return `Do not merge ${pr?.url} as it is: \`${testId}\` failed again in the soak. ${evidence}`;
     }
     if (status === "open") return `\`${testId}\` is unfinished. Run \`nightjar case resume\`. ${evidence}`;
-    const why = reason ? ` ${shortReason(reason).replace(/\.+$/, "")}.` : "";
+    const why = reason ? ` ${withoutTrailing(shortReason(reason), ".")}.` : "";
     const open = pr ? ` Its pull request is open: ${pr.url}` : "";
     return `We gave up on \`${testId}\`:${why} ${evidence}${open}`;
   });

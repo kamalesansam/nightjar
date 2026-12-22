@@ -1,5 +1,12 @@
 /** Strict patterns for values that reach other programs as arguments. None may start with a hyphen. */
 
+/** `text` without the `char`s at its end. A pattern such as `x+$` takes quadratic time to say this. */
+export function withoutTrailing(text: string, char: string): string {
+  let end = text.length;
+  while (text[end - 1] === char) end -= 1;
+  return text.slice(0, end);
+}
+
 /** A subset of what git allows: no spaces or revision syntax. */
 export function isBranch(value: string): boolean {
   if (!/^\w[\w./-]*$/.test(value)) return false;

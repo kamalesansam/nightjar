@@ -1,4 +1,5 @@
 /** The rules a fix's diff must pass. Pure: it judges file contents before and after. */
+import { withoutTrailing } from "./values.ts";
 
 export interface Change {
   path: string;
@@ -109,31 +110,34 @@ const TEST_CALL = /(?<![.\w$])(?:it|test)(?:\.\w+)*\s*(?:\([^()]*\)\s*)?\(\s*(["
 const DISABLED =
   /\.(?:skip|only|todo|skipIf|runIf|fails)\b|(?<![.\w$])(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(|\b(?:skip|todo|only)\s*:\s*true\b/g;
 const ASSERTION = /\bexpect\w*\s*[.(]|\bassert\w*\s*[.(]/;
-const RETRY = /\b\w*(?:retry|retries)\w*\s*[:=(.]/gi;
+/** A word, with what follows it when that makes it an option or a call. */
+const RETRY = /(\w+)(\s*[:=(.])?/g;
+const RETRY_WORD = /retry|retries/i;
 const NUMBER = String.raw`\d[\d_]*(?:\s*\*\s*\d[\d_]*)*`;
-const TIMEOUT_OPTION = new RegExp(String.raw`\b\w*timeout\w*\s*[:=(]\s*(${NUMBER})`, "gi");
+/** A word, with the number it is set to or called with, if any. */
+const TIMEOUT_OPTION = new RegExp(String.raw`(\w+)(?:\s*[:=(]\s*(${NUMBER}))?`, "g");
+const TIMEOUT_WORD = /timeout/i;
 /** `it(name, body, 10000)`: the number that closes a call after its function. */
-const TIMEOUT_ARGUMENT = new RegExp(String.raw`\}\s*,\s*(${NUMBER})\s*,?\s*\)`, "g");
-
-function withoutTrailingSlashes(folder: string): string {
-  let end = folder.length;
-  while (folder[end - 1] === "/") end -= 1;
-  return folder.slice(0, end);
-}
+const TIMEOUT_ARGUMENT = new RegExp(String.raw`\}\s*,\s*(${NUMBER})\s*(?:,\s*)?\)`, "g");
 
 const inFolders = (path: string, folders: string[]): boolean =>
-  folders.some((folder) => path.startsWith(`${withoutTrailingSlashes(folder)}/`));
+  folders.some((folder) => path.startsWith(`${withoutTrailing(folder, "/")}/`));
 
 const matches = (code: string, pattern: RegExp): number => code.match(pattern)?.length ?? 0;
+
+const retries = (code: string): number =>
+  [...code.matchAll(RETRY)].filter(([, word, opens]) => opens !== undefined && RETRY_WORD.test(word!)).length;
 
 const testNames = (code: string): string[] => [...stripComments(code).matchAll(TEST_CALL)].map((found) => found[2]!);
 
 function timeouts(code: string): number[] {
   const bare = stripStrings(code);
-  return [TIMEOUT_OPTION, TIMEOUT_ARGUMENT].flatMap((pattern) =>
-    [...bare.matchAll(pattern)].map((found) =>
-      found[1]!.split("*").reduce((product, factor) => product * Number(factor.trim().replaceAll("_", "")), 1),
-    ),
+  const options = [...bare.matchAll(TIMEOUT_OPTION)].flatMap(([, word, value]) =>
+    value !== undefined && TIMEOUT_WORD.test(word!) ? [value] : [],
+  );
+  const closing = [...bare.matchAll(TIMEOUT_ARGUMENT)].map((found) => found[1]!);
+  return [...options, ...closing].map((value) =>
+    value.split("*").reduce((product, factor) => product * Number(factor.trim().replaceAll("_", "")), 1),
   );
 }
 
@@ -206,7 +210,7 @@ const assertion: Check = ({ changes, testFile, testName }) => {
 
 const retry: Check = ({ changes }) => {
   for (const { path, before, after } of changes) {
-    const count = (code: string): number => matches(stripStrings(code), RETRY);
+    const count = (code: string): number => retries(stripStrings(code));
     if (after !== null && count(after) > count(before ?? "")) return `${path} adds a retry option or wrapper`;
   }
   return undefined;

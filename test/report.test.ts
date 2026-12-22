@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { TestStatus } from "../src/junit.ts";
 import type { NightState } from "../src/night.ts";
 import { buildReport, shortReason, type ReportCase, type ReportRecords } from "../src/report.ts";
-import { rawConfig, runRecord } from "./helpers.ts";
+import { assertInOrder, assertOnOneLine, rawConfig, runRecord } from "./helpers.ts";
 
 // The report prints local time.
 process.env.TZ = "UTC";
@@ -139,7 +139,8 @@ test("a night with a restart and a failed fix reports both, with times", () => {
     "- 01:20:00 Run 11 timed out",
     "- `steady` is flaky again after its fix was merged.",
   ]);
-  assert.match(section(report, "Needs you"), /gave up on `zone`: verification failed in run 7 of 40\. .*`state\/cases\/zone-1\/`/);
+  const needs = section(report, "Needs you");
+  assertOnOneLine(needs, "gave up on `zone`: verification failed in run 7 of 40. ", "`state/cases/zone-1/`");
   assert.match(section(report, "Left alone"), /did not touch them\.\n\n- `dead`: failed 10 of 10 runs/);
 });
 
@@ -160,7 +161,7 @@ test("shows the soak totals, and asks for a person when a fix of an earlier nigh
   ].join("\n");
   const report = buildReport(records({ cases: [soaked], log }));
 
-  assert.match(section(report, "Soak"), /\| zone +\| 40 +\| 1 +\| https:[\s\S]*- `zone`: the fix did not hold\./);
+  assertInOrder(section(report, "Soak"), /\| zone +\| 40 +\| 1 +\| https:/, "- `zone`: the fix did not hold.");
   assert.match(section(report, "What went wrong"), /`zone`\. In the soak: the fix did not hold: soak run 40 failed/);
   assert.match(section(report, "Needs you"), /Do not merge https:\/\/github\.example\/pull\/3 as it is/);
   assert.match(report, /verification 0 s, soak 30 s\)/);

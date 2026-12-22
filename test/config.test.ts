@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { loadConfig, parseConfig } from "../src/config.ts";
 import { childPath, resolveTool } from "../src/tools.ts";
-import { rawConfig, tempDir } from "./helpers.ts";
+import { rawConfig, saying, tempDir } from "./helpers.ts";
 
 test("loads the shipped config and resolves the target beside the repository", () => {
   const config = loadConfig("nightjar.config.json");
@@ -77,7 +77,7 @@ test("takes a tool's path from the config, when it is an executable file", (t) =
 
 test("says which file cannot be read", (t) => {
   const file = join(tempDir(t), "nightjar.config.json");
-  assert.throws(() => loadConfig(file), /cannot read .*nightjar.config.json/);
+  assert.throws(() => loadConfig(file), saying("cannot read ", "nightjar.config.json"));
   writeFileSync(file, "{ nope");
   assert.throws(() => loadConfig(file), /cannot read/);
 });

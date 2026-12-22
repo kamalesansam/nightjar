@@ -12,7 +12,7 @@ import { openLedger } from "../src/ledger.ts";
 import { formatRegistry, formatStatus, readNight, runNight } from "../src/night.ts";
 import { reportFile } from "../src/report.ts";
 import { openRegistry } from "../src/registry.ts";
-import { quiet, tempDir } from "./helpers.ts";
+import { assertInOrder, assertOnOneLine, quiet, tempDir } from "./helpers.ts";
 
 const CLI = resolve("src/cli.ts");
 const SECONDS = 1 / 3600;
@@ -36,12 +36,12 @@ test("hunts, takes one case to its pull request, and remembers it the next night
   const state = readNight(root)!;
   assert.deepEqual([state.finished, state.workerSessions, state.restarts], [true, 3, []]);
   const report = readFileSync(reportFile(root, state.night), "utf8");
-  assert.match(report, /\| zone > holds +\| \d+\/\d+ .*\| fix proposed +\| https:/);
+  assertOnOneLine(report, /\| zone > holds +\| \d+\/\d+ /, /\| fix proposed +\| https:/);
   assert.match(report, /Worker sessions used: 3 \(1 detective, 1 fixer, 1 reviewer\)/);
   assert.match(report, /Review https:\S+ for `test\/zone\.test\.js::zone > holds`\. SonarQube passed it\./);
-  assert.match(report, /Nothing went wrong\.[\s\S]*Shift ended at /);
-  assert.match(formatStatus(config), /finished\nruns done: \d+\nflaky tests found: 1[\s\S]*verified +record/);
-  assert.match(await formatRegistry(config), /fix-proposed[\s\S]*time zone: The code reads[\s\S]*pull\/1 \(open\)/);
+  assertInOrder(report, "Nothing went wrong.", "Shift ended at ");
+  assertInOrder(formatStatus(config), /finished\nruns done: \d+\nflaky tests found: 1/, /verified +record/);
+  assertInOrder(await formatRegistry(config), "fix-proposed", "time zone: The code reads", "pull/1 (open)");
   const runs = openLedger(ledgerFile(config)).read().map((record) => record.run);
   assert.equal(new Set(runs).size, runs.length);
 
@@ -116,7 +116,7 @@ test("refuses a second night while one is alive, and takes over a dead one's loc
   output.mock.restore();
 
   const log = readFileSync(join(root, "runs", readNight(root)!.night, "night-shift.log"), "utf8");
-  assert.match(log, new RegExp(`took over the lock .*process ${first.pid},`));
+  assertOnOneLine(log, "took over the lock ", `process ${first.pid},`);
   assert.ok(!existsSync(lockFile), "a night that ends releases its lock");
 });
 
