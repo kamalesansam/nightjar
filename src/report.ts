@@ -9,7 +9,7 @@ import { caseDir, countLines, listCases, type Case } from "./casefile.ts";
 import type { Config, Thresholds } from "./config.ts";
 import { ledgerFile } from "./hunt.ts";
 import { openLedger, type RunRecord } from "./ledger.ts";
-import { nightLog, timestamp } from "./logger.ts";
+import { nightLog, timestamp, type Log } from "./logger.ts";
 import type { NightState } from "./night.ts";
 import { relativePaths, within } from "./paths.ts";
 import { gh, persist } from "./publish.ts";
@@ -209,6 +209,9 @@ function failure({ step, message }: Line): string | undefined {
   if (step === "review" && message.startsWith("rejected: ")) {
     return `The Reviewer rejected the fix: ${shortReason(message.slice("rejected: ".length))}`;
   }
+  if (step === "review" && message.startsWith("no answer: ")) {
+    return `The Reviewer did not answer: ${shortReason(message.slice("no answer: ".length))}`;
+  }
   if (step === "verify" && message.startsWith("failed: ")) {
     return `Verification failed: ${shortReason(message.slice("failed: ".length))}`;
   }
@@ -235,6 +238,9 @@ function restartLines({ records, lines }: Night): { at: number; text: string }[]
     return { at, text: `We were restarted. ${where}` };
   });
 }
+
+/** A part of the night that failed and left the rest to go on. */
+const NIGHT_FAILURES = ["batch failed: ", "case step failed: ", "stranded case failed: ", "soak failed: "];
 
 /** The failures of the log, each with the test whose case was running. */
 function logFailures({ records, lines }: Night): { at: number; text: string }[] {
@@ -264,11 +270,17 @@ function logFailures({ records, lines }: Night): { at: number; text: string }[] 
       : undefined;
     const unexplained = test && !stopped.has(test);
     const resume = line.message.startsWith("resume failed: ") && stopped.size === 0;
-    if (unexplained || resume || line.message.startsWith("batch failed: ")) {
+    if (unexplained || resume || NIGHT_FAILURES.some((start) => line.message.startsWith(start))) {
       found.push({ at: line.at, text: shortReason(line.message) });
     }
   }
   return found;
+}
+
+function earlyStop({ records }: Night): { at: number; text: string }[] {
+  const stopped = records.state.stoppedEarly;
+  if (!stopped) return [];
+  return [{ at: Date.parse(stopped.at), text: `The night stopped early: ${shortReason(stopped.reason)}` }];
 }
 
 function wentWrong(night: Night): string[] {
@@ -278,7 +290,7 @@ function wentWrong(night: Night): string[] {
       at: Date.parse(run.startedAt),
       text: `Run ${run.run} ${run.timedOut ? "timed out" : `gave no results: ${shortReason(run.error!)}`}`,
     }));
-  const events = [...restartLines(night), ...logFailures(night), ...broken].sort((a, b) => a.at - b.at);
+  const events = [...restartLines(night), ...logFailures(night), ...broken, ...earlyStop(night)].sort((a, b) => a.at - b.at);
   const items = [
     ...events.map(({ at, text }) => `${clock(at)} ${text}`),
     ...night.records.state.regressions.map((id) => `\`${id}\` is flaky again after its fix was merged.`),
@@ -489,17 +501,18 @@ export async function writeReport(config: Config, state: NightState): Promise<st
 }
 
 /** One issue per night on the target repository: tonight's is updated when it is there already. */
-export async function postIssue(config: Config, night: string): Promise<string> {
+export async function postIssue(config: Config, night: string, log: Log): Promise<string> {
   const { repo } = config.target;
   const title = `Nightjar morning report, ${night}`;
   const file = reportFile(config.root, night);
   // Listed, not searched: a new issue takes a while to show up in a search.
-  const list = ["issue", "list", "-R", repo, "--state", "all", "--limit", "200", "--json", "number,title,url"];
+  // A closed issue was dealt with: tonight's is an open one.
+  const list = ["issue", "list", "-R", repo, "--state", "open", "--limit", "200", "--json", "number,title,url"];
   return persist(() => {
     const issues = JSON.parse(gh(list)) as { number: number; title: string; url: string }[];
     const existing = issues.find((issue) => issue.title === title);
     if (!existing) return gh(["issue", "create", "-R", repo, "--title", title, "--body-file", file]);
     gh(["issue", "edit", String(existing.number), "-R", repo, "--body-file", file]);
     return existing.url;
-  });
+  }, { pausesSeconds: config.github.retryPausesSeconds, log });
 }

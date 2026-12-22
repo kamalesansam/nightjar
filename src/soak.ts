@@ -78,7 +78,8 @@ async function soakRun({ config, registry }: Soaking, fix: Fix): Promise<Case> {
   if (found !== undefined) throw new Error(found);
 
   const others = { ...soaked.others };
-  for (const id of unknownFailures(result, record.testId, base.knownFlaky)) addCount(others, id);
+  const expected = new Set([...base.knownFlaky, ...base.broken]);
+  for (const id of unknownFailures(result, record.testId, expected)) addCount(others, id);
   const failures = soaked.failures + (failure ? 1 : 0);
   // Verification of an earlier version ran the test alone, so its runs are not counted.
   const verified = record.verification?.base ? record.verification.done : 0;
@@ -183,7 +184,7 @@ export async function postSoakComments(config: Config, night: string, since: str
   const soaked = listCases(config.root).filter((record) => record.pr && record.soak && record.soak.lastAt >= since);
   for (const record of soaked) {
     try {
-      await persist(() => postComment(config, night, record));
+      await persist(() => postComment(config, night, record), { pausesSeconds: config.github.retryPausesSeconds, log });
       log("soak", `commented on ${record.pr!.url}`);
     } catch (error) {
       log("soak", `cannot comment on ${record.pr!.url}: ${(error as Error).message}`);

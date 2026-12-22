@@ -9,6 +9,7 @@ import {
   createShellSubagentProfile,
 } from "@future-agi/omega-core";
 import { parseAnswer, type Schema } from "./answer.ts";
+import { killGroup } from "./command.ts";
 import type { Config } from "./config.ts";
 import type { Log } from "./logger.ts";
 import { within } from "./paths.ts";
@@ -34,8 +35,17 @@ const DENIED_TOOLS = [
   ...["delegate*", "explore", "session_*"],
   ...["webfetch", "websearch", "github_read", "tirion_doc_search", "vortex_*", "browser_*", "computer_*", "mcp*"],
   "publish_pr_review",
+  // What one worker writes down would steer the next: no memory, notes or skills.
+  ...["memory", "notes_remember", "notes_recall", "update_skill_workflow"],
 ];
-const CONFINEMENT = [...DENIED_TOOLS.flatMap((tool) => ["--deny-tool", tool]), "--no-subagents"];
+/** The tools that write files. The Detective and the Reviewer only read. */
+const WRITE_TOOLS = ["apply_patch", "write_file", "notebook_edit", "checkpoint_restore", "plan_patch"];
+const READ_ONLY: ReadonlySet<Role> = new Set<Role>(["detective", "reviewer"]);
+
+function confinement(role: Role): string[] {
+  const denied = READ_ONLY.has(role) ? [...DENIED_TOOLS, ...WRITE_TOOLS] : DENIED_TOOLS;
+  return [...denied.flatMap((tool) => ["--deny-tool", tool]), "--no-subagents", "--no-memory-auto-save"];
+}
 /** What Tirion prints when `fail-on-ask` cancels a run. */
 const ASKED = "non-interactive prompt requested permission";
 const PROMPTS = fileURLToPath(new URL("../prompts/", import.meta.url));
@@ -77,14 +87,8 @@ function stopOrphans(answerFile: string): void {
   } catch {
     return; // pgrep exits 1 when nothing matches.
   }
-  for (const pid of found.split("\n").filter(Boolean).map(Number)) {
-    try {
-      // A worker leads its own process group, which holds the processes it started.
-      process.kill(-pid, "SIGKILL");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-    }
-  }
+  // A worker leads its own process group, which holds the processes it started.
+  for (const pid of found.split("\n").filter(Boolean).map(Number)) killGroup(pid);
 }
 
 /** `beforeSession` runs before each session starts, and throws to refuse it. */
@@ -112,7 +116,7 @@ export function createWorkers(config: Config, log: Log, beforeSession: () => voi
         "--prompt",
         `${instructions}\nThe answer must satisfy this JSON Schema:\n${schema}`,
         ...ACCESS[job.role],
-        ...CONFINEMENT,
+        ...confinement(job.role),
         ...(enforceSchema ? ["--output-schema", `@${schemaFile}`] : []),
         "-o",
         job.answerFile,

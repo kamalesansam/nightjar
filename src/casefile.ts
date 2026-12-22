@@ -37,6 +37,8 @@ export interface Verified {
   summary: string;
   /** Other tests that failed in a run and passed when it was repeated. */
   repeatPassed?: Counts;
+  /** Other tests that failed in a run and, with the same seed, on the base commit too. */
+  alsoOnBase?: string[];
 }
 
 export interface Soak {
@@ -66,6 +68,10 @@ export interface Case {
   /** The night that opened the case, when one did. */
   night?: string;
   pr?: { number: number; url: string };
+  /** The fix's branch, once `prepare_worktree` has chosen it. */
+  branch?: string;
+  /** Times a night resumed the case after a step stopped it. */
+  resumes?: number;
   /** How the SonarQube check on the pull request ended. */
   sonar?: "passed" | "failed" | "timed-out" | "absent";
   /** Known flaky tests that failed during the verification of the fix. */

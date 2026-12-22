@@ -16,13 +16,16 @@ export interface CommandResult {
   error?: string;
 }
 
-/** The command leads its own process group, so this also stops the processes it started. */
-function killGroup(pid: number | undefined): void {
+/** No such group, or, on macOS, one whose members are dead and not yet reaped: nothing left to kill. */
+const NOTHING_TO_KILL = new Set(["ESRCH", "EPERM"]);
+
+/** Kills a process group, so this also stops the processes its leader started. */
+export function killGroup(pid: number | undefined): void {
   if (pid === undefined) return;
   try {
     process.kill(-pid, "SIGKILL");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    if (!NOTHING_TO_KILL.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
   }
 }
 

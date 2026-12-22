@@ -40,6 +40,7 @@ import { createWorkers, type Workers } from "./worker.ts";
 import {
   diffText,
   discardWorktree,
+  freeBranch,
   installDependencies,
   prepareWorktree,
   readChanges,
@@ -81,6 +82,8 @@ interface Outcome {
   paths?: string[];
   runs?: string;
   knownFailures?: string[];
+  brokenFailures?: string[];
+  alsoOnBase?: string[];
   /** Other tests that failed in a run and passed when it was repeated. */
   repeatPassed?: Counts;
   /** What the runs prove, in plain words. */
@@ -145,7 +148,16 @@ function caseTools(context: Context): ToolRegistry {
 
   register("prepare_worktree", async () => {
     const path = worktreeDir(config.root, record.id);
-    const worktree = prepareWorktree(config.target, path, `nightjar/${record.id}`);
+    // Chosen once and saved, so that a step that runs again finds the same branch.
+    let { branch } = context.record;
+    if (!branch) {
+      const retry = { pausesSeconds: config.github.retryPausesSeconds, log };
+      branch = await persist(() => freeBranch(config.target, `nightjar/${record.id}`), retry);
+      // A new case starts from the target branch, not from what an earlier one left behind.
+      discardWorktree(config.target, path, branch);
+      context.record = writeCase(config.root, { ...context.record, branch });
+    }
+    const worktree = prepareWorktree(config.target, path, branch);
     const installed = await installDependencies({
       command: config.install,
       worktree: path,
@@ -194,9 +206,13 @@ function caseTools(context: Context): ToolRegistry {
       task: { attempt: guarded.attempt, diff: diffText(worktree), evidence, diagnosis, guardRules: GUARD_RULES },
       answerFile: join(dir, `review-${guarded.attempt}.json`),
     });
-    // A review that cannot be read approves nothing.
-    const approved = result.ok && result.answer.verdict === "approve";
-    const why = result.ok ? (result.answer.reasons as string[]).join(" ") : result.reason;
+    // A Reviewer that gave no answer approves nothing, and has rejected nothing either.
+    if (!result.ok) {
+      log("review", `no answer: ${result.reason}`);
+      return { ...guarded, passed: false, reason: `the Reviewer did not answer: ${result.reason}` };
+    }
+    const approved = result.answer.verdict === "approve";
+    const why = (result.answer.reasons as string[]).join(" ");
     log("review", `${approved ? "approved" : "rejected"}: ${why}`);
     return { ...guarded, passed: approved, reason: approved ? undefined : `the Reviewer rejected the fix: ${why}` };
   };
@@ -210,7 +226,8 @@ function caseTools(context: Context): ToolRegistry {
       worktree: worktree.path,
       reports: join(dir, `verify-${reviewed.attempt}`),
     });
-    const { rate, needed, done, chance, capped, summary, repeatPassed } = result.verified;
+    const { rate, needed, done, chance, capped, summary, repeatPassed, alsoOnBase } = result.verified;
+    for (const id of alsoOnBase ?? []) log("verify", `${id} also fails on the base commit with this seed`);
     context.record = writeCase(config.root, { ...context.record, verification: result.verified });
     const cap = capped ? `, capped at verify.maxRuns (${config.verify.maxRuns})` : "";
     const numbers = `assumed rate ${percent(rate)}, runs needed ${needed}, runs done ${done}, chance ${percent(chance)}${cap}`;
@@ -222,7 +239,9 @@ function caseTools(context: Context): ToolRegistry {
     const known = result.knownFailures;
     log("verify", `passed: ${result.runs}${known.length > 0 ? `; known flaky tests failed: ${known.join(", ")}` : ""}`);
     context.record = writeCase(config.root, { ...context.record, knownFlakyFailures: known });
-    return { ...reviewed, passed: true, runs: result.runs, knownFailures: known, repeatPassed, luck: summary };
+    const { brokenFailures } = result;
+    const others = { knownFailures: known, brokenFailures, alsoOnBase, repeatPassed };
+    return { ...reviewed, passed: true, runs: result.runs, ...others, luck: summary };
   };
 
   const attemptsLeft = (): boolean => config.budgets.fixAttempts > 1;
@@ -267,12 +286,15 @@ function caseTools(context: Context): ToolRegistry {
       paths: outcome.paths ?? [],
       runs: outcome.runs ?? "",
       knownFailures: outcome.knownFailures ?? [],
+      brokenFailures: outcome.brokenFailures,
+      alsoOnBase: outcome.alsoOnBase,
       repeatPassed: outcome.repeatPassed,
       luck: outcome.luck,
     };
     // The workers see absolute paths, and what they write goes to GitHub.
     const message = relativePaths(commitMessage(proof), config.root);
-    const { sha } = await persist(() => commitAndPush(worktree, proof.paths, message));
+    const retry = { pausesSeconds: config.github.retryPausesSeconds, log };
+    const { sha } = await persist(() => commitAndPush(worktree, proof.paths, message), retry);
     log("commit_push", `${worktree.branch} pushed at ${sha.slice(0, 12)}`);
     return { sha, proof };
   };
@@ -293,7 +315,8 @@ function caseTools(context: Context): ToolRegistry {
       body: relativePaths(pullRequestBody(pushed.proof), config.root),
       bodyFile: join(dir, "pull-request.md"),
     };
-    const pr = await persist(() => openPullRequest(config, request));
+    const retry = { pausesSeconds: config.github.retryPausesSeconds, log };
+    const pr = await persist(() => openPullRequest(config, request), retry);
     context.record = writeCase(config.root, { ...context.record, pr });
     log("open_pr", pr.url);
     return { ...pushed, pr };
@@ -464,7 +487,7 @@ export async function openCase(config: Config, testId: string, options: CaseOpti
     throw new Error(`"${testId}" ${found} on commit ${commit.slice(0, 12)}; only a flaky test gets a case`);
   }
   // A case of an older commit starts over.
-  if (existing) discardWorktree(config.target, worktreeDir(config.root, id), `nightjar/${id}`);
+  if (existing) discardWorktree(config.target, worktreeDir(config.root, id), existing.branch ?? `nightjar/${id}`);
   rmSync(caseDir(config.root, id), { recursive: true, force: true });
   const fields = { id, testId, commit, status: "open" as const, step: "collect_evidence", night: options.night };
   const record = writeCase(config.root, fields);
@@ -478,6 +501,46 @@ async function runWithWorkers(config: Config, record: Case, log: Log, options: C
     return await runCase(config, record, log, workers);
   } finally {
     workers.dispose();
+  }
+}
+
+/** How long a case that stopped is left before a night resumes it, and how often it does. */
+const RESUME_AFTER_MS = 5 * 60_000;
+const MAX_RESUMES = 3;
+
+/** Ends a case that no resume gets any further, with the reason it last stopped for. */
+async function giveUp(config: Config, record: Case, log: Log): Promise<void> {
+  const reason = record.reason ?? `it stopped at ${record.step} and could not be resumed`;
+  const registry = openRegistry(config.root);
+  const known = await registry.get(record.testId);
+  if (known) {
+    const pr = record.pr ? { url: record.pr.url, state: "open" as const } : known.pr;
+    await registry.save({ ...known, status: "needs-human", pr });
+  }
+  writeCase(config.root, { ...record, status: "needs-human", reason });
+  log("case", `${record.id}: needs-human after ${MAX_RESUMES} resumes, ${reason}`);
+}
+
+/**
+ * Resumes one case that a step left open a while ago. The caller works on no case of its own at the
+ * time. After the last resume the case is closed as `needs-human`.
+ */
+export async function resumeStranded(config: Config, options: CaseOptions = {}): Promise<void> {
+  const stranded = listCases(config.root).find(
+    (record) => record.status === "open" && Date.now() - Date.parse(record.updatedAt) >= RESUME_AFTER_MS,
+  );
+  if (!stranded) return;
+  const log = options.log ?? logger(config);
+  const resumes = stranded.resumes ?? 0;
+  // A process that died during the last resume left it open.
+  if (resumes >= MAX_RESUMES) return giveUp(config, stranded, log);
+  // Counted before it starts, so that a resume that kills the process counts too.
+  const counted = writeCase(config.root, { ...stranded, resumes: resumes + 1 });
+  try {
+    await runWithWorkers(config, counted, log, options);
+  } catch (error) {
+    log("case", `${counted.id}: resume ${counted.resumes} of ${MAX_RESUMES} failed: ${(error as Error).message}`);
+    if (resumes + 1 >= MAX_RESUMES) await giveUp(config, readCase(config.root, counted.id)!, log);
   }
 }
 

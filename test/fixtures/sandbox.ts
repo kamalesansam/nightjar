@@ -115,6 +115,7 @@ export function createSandbox(root: string, options: Options = {}) {
     sonar: { waitMinutes: 0.03, pollSeconds: 0.05 },
     verify: { minRuns: 3 },
     soak: { batchRuns: 2 },
+    github: { retryPausesSeconds: [0.01, 0.01] },
     worker: { command: [process.execPath, STAND_IN, scriptFile], timeoutSeconds: 60 },
   };
   const configFile = join(root, "nightjar.config.json");

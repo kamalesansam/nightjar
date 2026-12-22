@@ -5,8 +5,8 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
-import { openCase, resumeCases } from "../src/case.ts";
-import { listCases, slugFor } from "../src/casefile.ts";
+import { openCase, resumeCases, resumeStranded } from "../src/case.ts";
+import { listCases, readCase, slugFor, writeCase } from "../src/casefile.ts";
 import { parseConfig } from "../src/config.ts";
 import { ledgerFile } from "../src/hunt.ts";
 import { openLedger } from "../src/ledger.ts";
@@ -71,10 +71,15 @@ test("takes a case to verified and leaves the target alone", async (t) => {
   assert.match(fixer.args.join(" "), /--access workspace --prompt-permission-mode fail-on-ask/);
   assert.equal(realpathSync(fixer.args[fixer.args.indexOf("-C") + 1]), realpathSync(worktree));
   assert.ok(!fixer.args.includes("--output-schema"));
-  for (const { args } of [detective, fixer, reviewer]) {
+  for (const { role, args } of [detective, fixer, reviewer]) {
     const denied = args.filter((_: string, at: number) => args[at - 1] === "--deny-tool");
-    assert.ok(["shell", "monitor", "webfetch", "mcp*", "delegate*"].every((tool) => denied.includes(tool)));
-    assert.ok(!["read_slice", "grep", "apply_patch", "write_file"].some((tool) => denied.includes(tool)));
+    const memory = ["memory", "notes_remember", "notes_recall", "update_skill_workflow"];
+    assert.ok(["shell", "monitor", "webfetch", "mcp*", "delegate*", ...memory].every((tool) => denied.includes(tool)));
+    assert.ok(args.includes("--no-memory-auto-save"));
+    assert.ok(!["read_slice", "grep"].some((tool) => denied.includes(tool)));
+    // Only the Fixer writes.
+    const writes = ["apply_patch", "write_file", "notebook_edit", "checkpoint_restore", "plan_patch"];
+    assert.deepEqual(writes.filter((tool) => denied.includes(tool)), role === "fixer" ? [] : writes);
   }
   assert.deepEqual([record.sonar, record.pr?.number], ["passed", 1]);
   const [pr] = gh().prs;
@@ -146,8 +151,62 @@ test("counts a Reviewer's rejection like a guard failure", async (t) => {
 
   assert.deepEqual(roles(), ["detective", "fixer", "reviewer", "fixer", "reviewer"]);
   assert.match(calls()[3].task.previousFailure, /Reviewer rejected the fix: A loose assertion\./);
-  assertOnOneLine(record.reason!, "Reviewer rejected", "unusable");
+  assertOnOneLine(record.reason!, "the Reviewer did not answer", "unusable");
+  assert.doesNotMatch(record.reason!, /rejected/);
   assert.deepEqual([record.status, gh().prs], ["needs-human", []]);
+});
+
+test("tells the second Fixer that the Reviewer did not answer, and approves nothing", async (t) => {
+  const { config, calls, roles } = fixture(t, [GOOD, GOOD], { reviewer: [{ answer: "nonsense" }] });
+  const output = quiet(t);
+  await openCase(config, TEST_ID);
+  output.mock.restore();
+
+  assert.deepEqual(roles().slice(0, 4), ["detective", "fixer", "reviewer", "fixer"]);
+  assertOnOneLine(calls()[3].task.previousFailure, "the Reviewer did not answer: ", "unusable");
+});
+
+test("resumes a case a few minutes after it stopped, three times, and then asks a human", async (t) => {
+  const { root, config, calls, id } = fixture(t, [GOOD]);
+  writeFileSync(join(root, "script.json"), JSON.stringify({ detective: [{ answer: {} }], fixer: [] }));
+  const output = quiet(t);
+  await assert.rejects(openCase(config, TEST_ID), /unusable/);
+  await resumeStranded(config);
+  assert.equal(calls().length, 1, "it stopped a moment ago");
+
+  const passTime = () => writeCase(root, readCase(root, id)!, new Date(Date.now() - 10 * 60_000).toISOString());
+  for (let resume = 1; resume <= 3; resume += 1) {
+    assert.equal(readCase(root, id)!.status, "open");
+    passTime();
+    await resumeStranded(config);
+  }
+  passTime();
+  await resumeStranded(config);
+  output.mock.restore();
+
+  const record = readCase(root, id)!;
+  assert.deepEqual([record.status, record.resumes, calls().length], ["needs-human", 3, 4]);
+  assert.match(record.reason!, /detective worker's answer is unusable/);
+});
+
+test("cuts a new case's branch from the target, under another name when the remote's has moved on", async (t) => {
+  const { config, git, gh, id, worktree } = fixture(t, [GOOD]);
+  const theirs = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs");
+  git("push", "-q", "origin", `${theirs}:refs/heads/nightjar/${id}`);
+  // What an earlier case left here, behind the target branch.
+  git("branch", `nightjar/${id}-2`);
+  git("commit", "-q", "--allow-empty", "-m", "later");
+  const commit = headCommit(config.target);
+  const ledger = openLedger(ledgerFile(config));
+  for (const record of ledger.read()) ledger.append({ ...record, run: record.run + 8, commit });
+  const output = quiet(t);
+  const record = await openCase(config, TEST_ID);
+  output.mock.restore();
+
+  assert.deepEqual([record.status, record.branch], ["verified", `nightjar/${id}-2`]);
+  assert.equal(gh().prs[0]!.head, `nightjar/${id}-2`);
+  const parent = execFileSync("git", ["-C", worktree, "rev-parse", "HEAD~1"], { encoding: "utf8" }).trim();
+  assert.equal(parent, commit);
 });
 
 const SECOND: Step = { files: { "src/note.txt": "clean\n" }, answer: { changed: "the smell", why: "tidier" } };

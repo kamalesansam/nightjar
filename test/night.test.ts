@@ -1,11 +1,11 @@
 import { createSandbox, sonar, TEST_ID } from "./fixtures/sandbox.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
-import { listCases } from "../src/casefile.ts";
+import { listCases, slugFor } from "../src/casefile.ts";
 import { parseConfig } from "../src/config.ts";
 import { ledgerFile } from "../src/hunt.ts";
 import { openLedger } from "../src/ledger.ts";
@@ -159,14 +159,58 @@ test("refuses a second night while one is alive, and takes over a dead one's loc
   assert.ok(!existsSync(lockFile), "a night that ends releases its lock");
 });
 
-test("gives up on a target whose suite reports nothing", async (t) => {
-  const { config, git, target } = fixture(t);
+test("gives up on a target whose suite reports nothing, and still ends the night", async (t) => {
+  const { root, config, git, gh, target } = fixture(t);
   writeFileSync(`${target}/suite.js`, "process.exit(1);");
   git("commit", "-q", "-a", "-m", "broken");
   config.budgets.pauseSeconds = 0;
+  config.report.issue = true;
   const output = quiet(t);
   await assert.rejects(runNight(config, 60 * SECONDS), /none of the 4 runs produced test results/);
   output.mock.restore();
+
+  const state = readNight(root)!;
+  assert.equal(state.finished, true);
+  assert.match(state.stoppedEarly!.reason, /none of the 4 runs produced test results/);
+  const report = readFileSync(reportFile(root, state.night), "utf8");
+  assertOnOneLine(report, /- \d\d:\d\d:\d\d The night stopped early: none of the 4 runs/);
+  assert.equal(gh().issues!.length, 1);
+});
+
+test("does not count a failing case step or soak towards the failed batches", async (t) => {
+  const { root, config } = fixture(t);
+  // The flaky test's own case file, unreadable: every step that reads it fails.
+  const broken = join(root, "state", "cases", slugFor(TEST_ID));
+  mkdirSync(broken, { recursive: true });
+  writeFileSync(join(broken, "case.json"), "{");
+  const output = quiet(t);
+  const night = runNight(config, 10 * SECONDS);
+  const log = (): string => {
+    const state = readNight(root);
+    const file = state && join(root, "runs", state.night, "night-shift.log");
+    return file && existsSync(file) ? readFileSync(file, "utf8") : "";
+  };
+  for (let waited = 0; log().split("case step failed: ").length <= 3; waited += 50) {
+    assert.ok(waited < 30_000, "timed out waiting");
+    await sleep(50);
+  }
+  rmSync(broken, { recursive: true });
+  await night;
+  output.mock.restore();
+
+  assertInOrder(log(), "stranded case failed: ", "case step failed: ", "soak failed: ", "[night] done");
+  assert.doesNotMatch(log(), /batch failed|stopped early/);
+  assert.equal(readNight(root)!.stoppedEarly, undefined);
+});
+
+test("starts no case that the sessions left could not finish", async (t) => {
+  const { root, config } = fixture(t);
+  config.budgets.workerSessions = 4;
+  const output = quiet(t);
+  await runNight(config, 4 * SECONDS);
+  output.mock.restore();
+
+  assert.deepEqual(listCases(root), []);
 });
 
 test("stops on SIGTERM between two steps and carries on the same night", async (t) => {

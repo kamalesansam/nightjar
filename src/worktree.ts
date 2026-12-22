@@ -40,6 +40,27 @@ function isCheckout(path: string, branch: string): boolean {
   return succeeds(path, "rev-parse", "--verify", "HEAD") && git(path, "branch", "--show-current").trim() === branch;
 }
 
+/** The commit of the branch on the remote, or undefined when there is none. */
+export function remoteHead(path: string, branch: string): string | undefined {
+  return git(path, "ls-remote", "origin", `refs/heads/${branch}`).split("\t")[0] || undefined;
+}
+
+/** Names tried after the first: `<name>-2` and so on. */
+const MAX_BRANCH_SUFFIX = 100;
+
+/**
+ * `name`, or `name` with a short suffix when the remote holds a branch of that name that a new one
+ * cut from the target branch could not be pushed over.
+ */
+export function freeBranch(target: Config["target"], name: string): string {
+  for (let suffix = 1; suffix < MAX_BRANCH_SUFFIX; suffix += 1) {
+    const branch = suffix === 1 ? name : `${name}-${suffix}`;
+    const head = remoteHead(target.path, branch);
+    if (!head || succeeds(target.path, "merge-base", "--is-ancestor", head, `refs/heads/${target.branch}`)) return branch;
+  }
+  throw new Error(`the remote has too many branches named ${name}`);
+}
+
 export function prepareWorktree(target: Config["target"], path: string, branch: string): Worktree {
   if (!isCheckout(path, branch)) {
     // The path is Nightjar's own, under state/worktrees.

@@ -30,9 +30,16 @@ function verification(t: TestContext, minRuns = 2) {
   writeFileSync(join(worktree, "suite.js"), SUITE);
   const config = parseConfig({ ...rawConfig(), verify: { minRuns, maxRuns: minRuns } }, root);
   const reports = join(root, "reports");
-  const verify = (knownFlaky: string[] = []) => {
+  // The target's folder holds the base commit: the same suite, with files of its own.
+  const target = join(root, "base");
+  mkdirSync(target);
+  writeFileSync(join(target, "suite.js"), SUITE);
+  config.target.path = target;
+  const setBase = (file: string, content = "") => writeFileSync(join(target, file), content);
+  const verify = (knownFlaky: string[] = [], broken: string[] = []) => {
     rmSync(join(worktree, "count"), { force: true });
-    const base = { failures: 1, runs: 2, knownFlaky: new Set(knownFlaky) };
+    rmSync(join(target, "count"), { force: true });
+    const base = { failures: 1, runs: 2, knownFlaky: new Set(knownFlaky), broken: new Set(broken) };
     return verifyFix({ config, testId: "t.js::a", base, worktree, reports });
   };
   const set = (file: string, content = "") => writeFileSync(join(worktree, file), content);
@@ -40,7 +47,7 @@ function verification(t: TestContext, minRuns = 2) {
     const result = await verify(known);
     return result.passed ? "" : result.reason;
   };
-  return { worktree, reports, verify, set, reason };
+  return { worktree, reports, verify, set, setBase, reason };
 }
 
 test("runs the whole suite, cycling the hunt's settings in the hunt's order", async (t) => {
@@ -69,6 +76,7 @@ test("charges the fix when another test keeps failing, and names it", async (t) 
   const { reason, set } = verification(t);
   set("b-fails");
   assertOnOneLine(await reason(), "suite run 1 of 2", "t.js::b failed", "the fix broke it");
+  // It passed on the base commit, which was run once, and so the fix is charged.
   // It fails in the run and in the last of its three repeats.
   const { reason: again, set: write } = verification(t);
   write("b-fails-in", "1,4");
@@ -91,6 +99,28 @@ test("does not repeat a run for a test known to be flaky, and records it", async
   assert.deepEqual(result.passed && [result.knownFailures, result.verified.repeatPassed], [["t.js::b"], {}]);
 });
 
+test("does not charge the fix with a test that fails on the base commit with the same seed", async (t) => {
+  const { verify, set, setBase, reports } = verification(t, 3);
+  set("b-fails");
+  setBase("b-fails");
+  const result = await verify();
+  assert.ok(result.passed);
+  assert.deepEqual([result.verified.done, result.verified.alsoOnBase, result.verified.repeatPassed], [3, ["t.js::b"], {}]);
+  // Asked once: the test is expected to fail for the rest of this verification.
+  const logs = readdirSync(reports).filter((file) => file.endsWith(".log")).sort();
+  const repeats = ["run-1-base.log", "run-1-repeat-1.log", "run-1-repeat-2.log", "run-1-repeat-3.log"];
+  assert.deepEqual(logs, [...repeats, "run-1.log", "run-2.log", "run-3.log"]);
+});
+
+test("does not charge the fix with a test that is broken on the base commit, and lists it apart", async (t) => {
+  const { verify, set, reports } = verification(t);
+  set("b-fails");
+  const result = await verify([], ["t.js::b"]);
+  assert.ok(result.passed);
+  assert.deepEqual([result.knownFailures, result.brokenFailures], [[], ["t.js::b"]]);
+  assert.equal(readdirSync(reports).filter((file) => file.endsWith(".log")).length, 2);
+});
+
 test("fails when the case's test fails in a repeat", async (t) => {
   const { reason, set } = verification(t);
   set("b-fails-in", "1");
@@ -103,8 +133,9 @@ test("takes the base from the suite runs of the commit, with the other flaky tes
     const failed = index % 3 === 0 ? "failed" : "passed";
     return runRecord({ a: failed, b: failed, c: "passed" }, { run: index + 1, commit: "c" });
   });
+  for (const record of records) record.tests.push({ id: "d", file: "a.test.ts", name: "d", status: "failed", durationMs: 1 });
   records.push(runRecord({ a: "failed" }, { commit: "old" }));
   const thresholds = rawConfig().thresholds;
   const base = baseline(records, "c", "a", thresholds);
-  assert.deepEqual([base.failures, base.runs, [...base.knownFlaky]], [10, 30, ["b"]]);
+  assert.deepEqual([base.failures, base.runs, [...base.knownFlaky], [...base.broken]], [10, 30, ["b"], ["d"]]);
 });

@@ -30,7 +30,8 @@ export interface GhState {
   /** What each `pr checks` call answers, in turn; the last one repeats. */
   checks: Check[][];
   calls: string[];
-  issues?: { number: number; title: string; url: string; body: string }[];
+  /** An issue with no state is open. */
+  issues?: { number: number; title: string; url: string; body: string; state?: "CLOSED" }[];
   comments?: { id: number; pr: number; body: string }[];
 }
 
@@ -63,7 +64,8 @@ if (command === "pr list") {
   if (checks.some((check) => check.bucket === "pending")) exitCode = 8;
   else if (checks.length === 0 || checks.some((check) => check.bucket === "fail")) exitCode = 1;
 } else if (command === "issue list") {
-  output = JSON.stringify((state.issues ?? []).map(({ number, title, url }) => ({ number, title, url })));
+  const listed = (state.issues ?? []).filter((issue) => option("--state") === "all" || issue.state !== "CLOSED");
+  output = JSON.stringify(listed.map(({ number, title, url }) => ({ number, title, url })));
 } else if (command === "issue create") {
   const number = (state.issues?.length ?? 0) + 1;
   const url = `https://github.example/owner/shop/issues/${number}`;

@@ -5,9 +5,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { countLines, type Counts } from "./casefile.ts";
 import type { Config } from "./config.ts";
 import type { Evidence } from "./evidence.ts";
+import type { Log } from "./logger.ts";
 import { resolveTool, toolEnv } from "./tools.ts";
 import type { Tally } from "./triage.ts";
-import { git, succeeds, type Worktree } from "./worktree.ts";
+import { git, remoteHead, succeeds, type Worktree } from "./worktree.ts";
 
 export interface PullRequest {
   number: number;
@@ -31,23 +32,25 @@ export function gh(args: string[]): string {
   }).trim();
 }
 
-const ATTEMPTS = 3;
-const BACKOFF_MS = 5000;
+export interface Retry {
+  /** The pause before each further try. */
+  pausesSeconds: number[];
+  log: Log;
+}
 
 /** Runs a step that talks to GitHub again after a failure: the network drops now and then. */
-export async function persist<T>(step: () => T, backoffMs = BACKOFF_MS): Promise<T> {
-  for (let attempt = 1; ; attempt += 1) {
+export async function persist<T>(step: () => T, { pausesSeconds, log }: Retry): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
     try {
       return step();
     } catch (error) {
-      if (attempt >= ATTEMPTS) throw error;
-      await sleep(attempt * backoffMs);
+      const pause = pausesSeconds[attempt];
+      if (pause === undefined) throw error;
+      const why = (error as Error).message.trim();
+      log("github", `retrying in ${pause}s, try ${attempt + 2} of ${pausesSeconds.length + 1}: ${why}`);
+      await sleep(pause * 1000);
     }
   }
-}
-
-function remoteHead(path: string, branch: string): string | undefined {
-  return git(path, "ls-remote", "origin", `refs/heads/${branch}`).split("\t")[0] || undefined;
 }
 
 /**
@@ -162,6 +165,10 @@ export interface Proof {
   /** Such as "40 suite runs". */
   runs: string;
   knownFailures: string[];
+  /** Tests broken on the base commit that failed in these runs. */
+  brokenFailures?: string[];
+  /** Tests that failed in a run and, with the same seed, on the base commit too. */
+  alsoOnBase?: string[];
   /** Other tests that failed in a run and passed when it was repeated. */
   repeatPassed?: Counts;
   /** What the runs prove, in plain words. Absent for a fix verified by an earlier version. */
@@ -187,11 +194,16 @@ function row(label: string, { runs, failures, rate }: Tally): string {
 export function pullRequestBody(proof: Proof): string {
   const { evidence, diagnosis, changed, paths, runs, knownFailures, luck } = proof;
   const all = { runs: evidence.passes + evidence.failures, failures: evidence.failures, rate: evidence.rate };
-  const known = knownFailures.map((id) => `- \`${id}\``).join("\n");
+  const listed = (ids: string[] = []): string => ids.map((id) => `- \`${id}\``).join("\n");
+  const known = listed(knownFailures);
+  const broken = listed(proof.brokenFailures);
+  const onBase = listed(proof.alsoOnBase);
   const repeated = countLines(proof.repeatPassed ?? {}).join("\n");
   const notes = [
     luck,
     known && `These tests, already known to be flaky on the base commit, failed in some runs:\n\n${known}`,
+    broken && `These tests fail in every run on the base commit:\n\n${broken}`,
+    onBase && `These tests failed in a run and also fail on the base commit with the same seed:\n\n${onBase}`,
     repeated && `These tests failed once in these runs and passed when the run was repeated:\n\n${repeated}`,
   ];
   return `A coding agent made this change. A human should review it before merging.

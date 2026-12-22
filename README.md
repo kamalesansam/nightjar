@@ -50,13 +50,15 @@ A night first gets to know the suite: it opens no case before the ledger has `th
 
 `verify` measures what the ledger measures: runs of the whole suite in the fix's worktree, each with a new seed, cycling through the hunt's settings in the hunt's order. A test that only fails after another test of its file passes alone, fixed or not, so the test is never run alone. If the test failed in `k` of the base commit's `n` suite runs, the check assumes the one-sided 95% Wilson lower bound of `k/n`, call it `p`, and runs the suite `ceil(ln(0.05) / ln(1 - p))` times, so that a test still failing at `p` would pass them all less than 1 time in 20 (`verify.maxLuck`). It is never fewer than `verify.minRuns` (40) or more than `verify.maxRuns` (600). The case's test has to be reported and pass in every run. The pull request gives the counts and says what the runs prove, and says so when the cap left a bigger chance.
 
-When another test fails in a verification run and is not known to be flaky on the base commit, that run is repeated three times with the same seed and settings. If the test does not pass every repeat, the fix broke it. If it does, it is flaky itself: the case and the pull request name it, and verification goes on.
+When another test fails in a verification run and is not known to be flaky on the base commit, that run is repeated three times with the same seed and settings. If the test does not pass a repeat, the suite is run once on the base commit, in the target's folder, with the same seed and settings. A test that fails there too is named as failing on the base commit and is not charged to the fix; otherwise the fix broke it. Tests that fail in every run of the base commit are never charged to a fix and are listed apart in the pull request. If it passes every repeat, it is flaky itself: the case and the pull request name it, and verification goes on.
 
 After each hunt batch the night also soaks one open fix: it runs the whole suite in the worktree of the verified case with an open pull request and the fewest soak runs, `soak.batchRuns` (20) more times. The case's test failing marks the case `fix-regressed` and stops its soak. Another test failing does not, and is named if it is not known to be flaky. The soak judges by what the ledger says at that time, and counts the green runs of verification and soak together.
 
 Every `heartbeatMinutes` (30) the log gets a `[heartbeat]` line with the night so far. With `report.issue` the morning report is posted as an issue on the target at the end of the shift. At the end of the night each soaked pull request gets one comment with the totals, which `status`, `case list` and the morning report show too. The soak uses no worker session.
 
-A fix that fails the guard rules, the Reviewer, verification or SonarQube gets one more attempt. A second failure ends the case as `needs-human`, with the evidence kept in `state/cases/<id>/`. A SonarQube check that times out (20 minutes) or never appears also ends it that way, and leaves the pull request open. A test that fails every time is broken, not flaky: it is reported and left alone.
+A fix that fails the guard rules, the Reviewer, verification or SonarQube gets one more attempt. A second failure ends the case as `needs-human`, with the evidence kept in `state/cases/<id>/`. A SonarQube check that times out (20 minutes) or never appears also ends it that way, and leaves the pull request open. A test that fails every time is broken, not flaky: it is reported and left alone. A Reviewer that does not answer approves nothing, and is reported as not having answered.
+
+A case that a step error left `open` is resumed by the night 5 minutes later, at most three times, and then ends as `needs-human`. A night that fails still posts its soak comments, report and issue, says when and why it stopped, and exits with a non-zero code. A step that talks to GitHub is tried again for about five minutes.
 
 ## Why a team could leave it running
 
@@ -67,11 +69,11 @@ A fix that fails the guard rules, the Reviewer, verification or SonarQube gets o
 | A second worker reviews every diff, and a review that cannot be read approves nothing | [src/case.ts](src/case.ts) |
 | The test passes in 40 to 600 suite runs in a row, as the low end of its failure rate asks, and another test that fails must either be known to be flaky or pass three repeats of the run | [src/verify.ts](src/verify.ts) |
 | No case is opened before the suite has been run often enough to know its flaky tests | [src/night.ts](src/night.ts) |
-| Only `nightjar/<test>` branches, never a force-push, never a merge | [src/publish.ts](src/publish.ts) |
+| Only `nightjar/<test>` branches (with a short suffix when the remote's has moved on), never a force-push, never a merge | [src/publish.ts](src/publish.ts), [src/worktree.ts](src/worktree.ts) |
 | A fix that fails in the soak is marked `fix-regressed` and is not sent to the Fixer again that night | [src/soak.ts](src/soak.ts) |
 | The log and the report print paths relative to the config folder | [src/paths.ts](src/paths.ts) |
 | At most two fix attempts per case and a cap on worker sessions per night | [src/case.ts](src/case.ts), [src/night.ts](src/night.ts) |
-| Workers get no shell, no network tools and none of your environment beyond `PATH` and `USER` | [src/worker.ts](src/worker.ts) |
+| Workers get no shell, no network tools, no memory or notes, and none of your environment beyond `PATH` and `USER`; the Detective and the Reviewer get no tool that writes files | [src/worker.ts](src/worker.ts) |
 | Restarts, failed fixes and timed out checks are in the report, with times | [src/report.ts](src/report.ts) |
 
 This is not a security boundary around your machine:
@@ -106,6 +108,7 @@ Configure the target in [nightjar.config.json](nightjar.config.json): `target` (
 | `soak.batchRuns` | 20 | Suite runs of one soak batch |
 | `heartbeatMinutes` | 30 | Between two summary lines in the log |
 | `report.issue` | false (true here) | Post the morning report as an issue on the target |
+| `github.retryPausesSeconds` | 5 to 60, 300 in all | Pauses between the tries of a step that talks to GitHub |
 
 Clone the target beside this repository, on its branch and with no uncommitted changes. Then, from this folder:
 

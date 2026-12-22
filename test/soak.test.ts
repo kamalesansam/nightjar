@@ -46,6 +46,23 @@ async function verified(t: TestContext) {
   return { ...sandbox, config, soaking, lines, record, zone, suite, ledger, commit };
 }
 
+test("does not hold a test that is broken on the base commit against a soaked fix", async (t) => {
+  const { soaking, record, suite, ledger, commit } = await verified(t);
+  ledger.append(runRecord({ "t.js::dead": "failed" }, { run: 99, commit }));
+  writeFileSync(
+    suite,
+    `require("node:fs").writeFileSync(process.env.JUNIT_FILE,
+      '<testsuite><testcase classname="test/zone.test.js" name="zone &gt; holds"/>' +
+      '<testcase classname="t.js" name="dead"><failure/></testcase>' +
+      '<testcase classname="t.js" name="new"><failure/></testcase></testsuite>');`,
+  );
+  const output = quiet(t);
+  await soakBatch(soaking);
+  output.mock.restore();
+
+  assert.deepEqual(Object.keys(record().soak!.others!), ["t.js::new"]);
+});
+
 test("runs as often as the failure rate asks, and says what that proves", async (t) => {
   const { record, gh } = await verified(t);
   const { rate, needed, done, chance, capped } = record().verification!;

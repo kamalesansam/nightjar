@@ -52,6 +52,25 @@ const records = (fields: Partial<ReportRecords> = {}): ReportRecords => ({
 
 const section = (report: string, title: string): string => report.split(`## ${title}\n\n`)[1]!.split("\n\n## ")[0]!;
 
+test("says that the night stopped early, and what failed apart from the batches", () => {
+  const log = [
+    logLine("01:10:00", "review", "no answer: the reviewer worker timed_out: "),
+    logLine("01:20:00", "night", "soak failed: disk full"),
+    logLine("01:30:00", "night", "case step failed: bad file"),
+  ].join("\n");
+  const stoppedEarly = { at: at("01:40:00"), reason: "the target is gone" };
+  const wrong = section(buildReport(records({ log, state: state({ stoppedEarly }) })), "What went wrong");
+
+  assertInOrder(
+    wrong,
+    "01:10:00 The Reviewer did not answer: the reviewer worker timed_out",
+    "01:20:00 soak failed: disk full",
+    "01:30:00 case step failed: bad file",
+    "01:40:00 The night stopped early: the target is gone",
+  );
+  assert.doesNotMatch(wrong, /rejected|batch/);
+});
+
 test("a night where nothing flaked says so, with every section in order", () => {
   const passing = runs().map((run) => ({ ...run, tests: run.tests.filter((entry) => entry.id === "steady") }));
   const report = buildReport(records({ runs: passing }));

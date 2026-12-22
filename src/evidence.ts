@@ -42,12 +42,15 @@ function onlyWhenShuffled(seen: { failed: boolean; shuffled: boolean }[]): boole
 export interface Baseline extends Sample {
   /** The other tests the ledger marks flaky on the commit: they may fail in a run of a fix. */
   knownFlaky: ReadonlySet<string>;
+  /** The other tests that fail in every run of the commit. A fix is not charged with them either. */
+  broken: ReadonlySet<string>;
 }
 
 export function baseline(records: RunRecord[], commit: string, testId: string, thresholds: Thresholds): Baseline {
   const { passes, failures } = collectEvidence(records, commit, testId);
-  const flaky = triage(records, commit, thresholds).flaky.map((test) => test.id);
-  return { failures, runs: passes + failures, knownFlaky: new Set(flaky.filter((id) => id !== testId)) };
+  const { flaky, broken } = triage(records, commit, thresholds);
+  const others = (tests: { id: string }[]) => new Set(tests.map((test) => test.id).filter((id) => id !== testId));
+  return { failures, runs: passes + failures, knownFlaky: others(flaky), broken: others(broken) };
 }
 
 /** What the ledger knows about one test on one commit. */

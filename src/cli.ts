@@ -64,7 +64,9 @@ async function reportCommand(config: Config, issue: boolean): Promise<void> {
   const file = await writeReport(config, state);
   console.log(readFileSync(file, "utf8"));
   console.log(`Written to ${file}`);
-  if (issue) console.log(`Issue: ${await postIssue(config, state.night)}`);
+  if (!issue) return;
+  const url = await postIssue(config, state.night, (step, message) => console.log(`[${step}] ${message}`));
+  console.log(`Issue: ${url}`);
 }
 
 async function main(argv: string[]): Promise<void> {

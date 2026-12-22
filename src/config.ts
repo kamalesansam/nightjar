@@ -39,7 +39,11 @@ export interface Config {
   report: { issue: boolean };
   /** Between two summary lines in the log of a night. */
   heartbeatMinutes: number;
+  /** The pauses between the tries of a step that talks to GitHub: about five minutes in all. */
+  github: { retryPausesSeconds: number[] };
 }
+
+const RETRY_PAUSES_SECONDS = [5, 10, 20, 40, 45, 60, 60, 60];
 
 export interface Budgets {
   runTimeoutSeconds: number;
@@ -217,6 +221,7 @@ export function parseConfig(value: unknown, root: string): Config {
   const soak = object(raw.soak ?? {}, "soak");
   const guard = object(raw.guard ?? {}, "guard");
   const report = object(raw.report ?? {}, "report");
+  const github = object(raw.github ?? {}, "github");
   const home = within(root, ".");
   // The target may sit beside the config's folder, and no further out.
   const path = within(dirname(home), resolve(home, text(target.path, "target.path")));
@@ -256,6 +261,9 @@ export function parseConfig(value: unknown, root: string): Config {
     tools: parseTools(raw.tools),
     report: { issue: flag(report.issue ?? false, "report.issue") },
     heartbeatMinutes: positive(raw.heartbeatMinutes ?? 30, "heartbeatMinutes"),
+    github: {
+      retryPausesSeconds: list(amount)(github.retryPausesSeconds ?? RETRY_PAUSES_SECONDS, "github.retryPausesSeconds"),
+    },
   };
   useTools(config.tools);
   return config;
