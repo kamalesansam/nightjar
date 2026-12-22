@@ -19,18 +19,21 @@ import { runOnce } from "./runner.ts";
 import { syncTarget } from "./target.ts";
 import { triage } from "./triage.ts";
 
-interface Night {
+export interface Hunting {
   config: Config;
   ledger: Ledger;
   night: string;
   log: Log;
+  /** No run starts after this time. */
+  deadline?: number;
 }
 
 export const ledgerFile = (config: Config): string => within(config.root, join("state", "ledger.jsonl"));
 
-async function runBatch({ config, ledger, night, log }: Night, commit: string, runs: number) {
+async function runBatch({ config, ledger, night, log, deadline = Infinity }: Hunting, commit: string, runs: number) {
   let withResults = 0;
-  for (let index = 0; index < runs; index += 1) {
+  let done = 0;
+  for (; done < runs && Date.now() < deadline; done += 1) {
     const record = await runOnce({ config, ledger, night, commit });
     const failed = record.tests.filter((test) => test.status === "failed").length;
     const outcome = record.error ?? `${record.tests.length} tests, ${failed} failed`;
@@ -39,13 +42,13 @@ async function runBatch({ config, ledger, night, log }: Night, commit: string, r
     log("run_batch", `run ${record.run} seed=${record.seed} tz=${record.timeZone} load=${load} ${seconds}s: ${outcome}`);
     if (record.tests.length > 0) withResults += 1;
   }
-  if (withResults === 0) {
-    throw new Error(`none of the ${runs} runs produced test results; see state/reports/*.log`);
+  if (done > 0 && withResults === 0) {
+    throw new Error(`none of the ${done} runs produced test results; see state/reports/*.log`);
   }
-  return { runs, withResults };
+  return { runs: done, withResults };
 }
 
-function huntTools(night: Night): ToolRegistry {
+function huntTools(night: Hunting): ToolRegistry {
   const { config, ledger, log } = night;
   const tools = new ToolRegistry();
   tools.register(
@@ -108,15 +111,26 @@ export function checkpointSaver(dir: string): AgentWorkflowStreamEventHandler {
   };
 }
 
+/** One workflow run that checks the target, reruns its suite `runs` times and triages. */
+export function batchRunner(hunting: Hunting): (runs: number) => Promise<void> {
+  const runner = new AgentWorkflowRunner({
+    runtime: new OmegaRuntime({ tools: huntTools(hunting) }),
+    onEvent: checkpointSaver(within(hunting.config.root, join("state", "hunt"))),
+  });
+  return async (runs) => {
+    const result = await runner.run(huntWorkflow, { input: { runs } });
+    if (result.status === "succeeded") return;
+    const reason = result.steps.find((step) => step.error)?.error ?? result.statusReason ?? result.status;
+    hunting.log("hunt", `failed: ${reason}`);
+    throw new Error(reason);
+  };
+}
+
 /** Runs the suite `runs` times, one workflow run per batch, until done or out of time. */
 export async function hunt(config: Config, runs: number): Promise<void> {
   const night = localDate(new Date());
   const log = createLogger(nightLog(config.root, night));
-  const context = { config, ledger: openLedger(ledgerFile(config)), night, log };
-  const runner = new AgentWorkflowRunner({
-    runtime: new OmegaRuntime({ tools: huntTools(context) }),
-    onEvent: checkpointSaver(within(config.root, join("state", "hunt"))),
-  });
+  const batch = batchRunner({ config, ledger: openLedger(ledgerFile(config)), night, log });
   const deadline = Date.now() + config.budgets.huntMinutes * 60_000;
   log("hunt", `starting ${runs} runs of ${config.target.repo}`);
   for (let left = runs; left > 0; left -= config.batchSize) {
@@ -124,12 +138,7 @@ export async function hunt(config: Config, runs: number): Promise<void> {
       log("hunt", `time budget of ${config.budgets.huntMinutes} minutes used up, ${left} runs not started`);
       return;
     }
-    const result = await runner.run(huntWorkflow, { input: { runs: Math.min(left, config.batchSize) } });
-    if (result.status !== "succeeded") {
-      const reason = result.steps.find((step) => step.error)?.error ?? result.statusReason ?? result.status;
-      log("hunt", `failed: ${reason}`);
-      throw new Error(reason);
-    }
+    await batch(Math.min(left, config.batchSize));
   }
   log("hunt", "done");
 }

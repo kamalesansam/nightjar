@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "reasons"],
+  "properties": {
+    "verdict": { "type": "string", "enum": ["approve", "reject"] },
+    "reasons": { "type": "array", "items": { "type": "string" } }
+  }
+}

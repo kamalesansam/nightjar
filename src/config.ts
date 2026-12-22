@@ -21,10 +21,24 @@ export interface Config {
   settings: { timeZones: string[]; load: boolean[]; shuffle: boolean[] };
   batchSize: number;
   thresholds: Thresholds;
-  budgets: { runTimeoutSeconds: number; huntMinutes: number };
+  budgets: Budgets;
+  sonar: { waitMinutes: number; pollSeconds: number };
   verify: { testRuns: number; suiteRuns: number };
   guard: { maxTimeoutMs: number };
-  worker: { command: string[]; timeoutSeconds: number };
+  worker: { command: string[]; timeoutSeconds: number; outputSchema: boolean };
+}
+
+export interface Budgets {
+  runTimeoutSeconds: number;
+  huntMinutes: number;
+  /** A night opens no new case when less time than this is left. */
+  reserveMinutes: number;
+  /** Worker sessions a night may start. */
+  workerSessions: number;
+  /** Fix attempts per test: 1 or 2. */
+  fixAttempts: number;
+  /** Between two batches of a night. */
+  pauseSeconds: number;
 }
 
 export interface Command {
@@ -56,6 +70,9 @@ const count: Check<number> = (value, key) =>
 
 const rate: Check<number> = (value, key) =>
   typeof value === "number" && value >= 0 && value <= 1 ? value : fail(key, "a number from 0 to 1");
+
+const amount: Check<number> = (value, key) =>
+  typeof value === "number" && value >= 0 ? value : fail(key, "a number of 0 or more");
 
 function list<T>(item: Check<T>): Check<T[]> {
   return (value, key) =>
@@ -126,6 +143,21 @@ function parseWorker(value: unknown, override: string | undefined): Config["work
   return {
     command: argv(command, override ? "NIGHTJAR_WORKER" : "worker.command"),
     timeoutSeconds: positive(raw.timeoutSeconds ?? 900, "worker.timeoutSeconds"),
+    outputSchema: flag(raw.outputSchema ?? false, "worker.outputSchema"),
+  };
+}
+
+function parseBudgets(value: unknown): Budgets {
+  const raw = object(value, "budgets");
+  const fixAttempts = count(raw.fixAttempts ?? 2, "budgets.fixAttempts");
+  if (fixAttempts > 2) fail("budgets.fixAttempts", "1 or 2");
+  return {
+    runTimeoutSeconds: positive(raw.runTimeoutSeconds, "budgets.runTimeoutSeconds"),
+    huntMinutes: positive(raw.huntMinutes, "budgets.huntMinutes"),
+    reserveMinutes: amount(raw.reserveMinutes ?? 25, "budgets.reserveMinutes"),
+    workerSessions: count(raw.workerSessions ?? 40, "budgets.workerSessions"),
+    fixAttempts,
+    pauseSeconds: amount(raw.pauseSeconds ?? 30, "budgets.pauseSeconds"),
   };
 }
 
@@ -146,7 +178,7 @@ export function parseConfig(value: unknown, root: string): Config {
   const raw = object(value, "(root)");
   const target = object(raw.target, "target");
   const settings = object(raw.settings, "settings");
-  const budgets = object(raw.budgets, "budgets");
+  const sonar = object(raw.sonar ?? {}, "sonar");
   const verify = object(raw.verify ?? {}, "verify");
   const guard = object(raw.guard ?? {}, "guard");
   const home = within(root, ".");
@@ -175,9 +207,10 @@ export function parseConfig(value: unknown, root: string): Config {
     },
     batchSize: count(raw.batchSize, "batchSize"),
     thresholds: parseThresholds(raw.thresholds),
-    budgets: {
-      runTimeoutSeconds: positive(budgets.runTimeoutSeconds, "budgets.runTimeoutSeconds"),
-      huntMinutes: positive(budgets.huntMinutes, "budgets.huntMinutes"),
+    budgets: parseBudgets(raw.budgets),
+    sonar: {
+      waitMinutes: positive(sonar.waitMinutes ?? 20, "sonar.waitMinutes"),
+      pollSeconds: positive(sonar.pollSeconds ?? 30, "sonar.pollSeconds"),
     },
     verify: {
       testRuns: count(verify.testRuns ?? 40, "verify.testRuns"),

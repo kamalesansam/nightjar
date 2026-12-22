@@ -1,0 +1,69 @@
+/**
+ * A `gh` for tests and for the stand-in pull-the-plug run: pull requests and checks live in the JSON
+ * file named by `STAND_IN_GH`, and branch heads are read from its bare `origin`.
+ */
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+
+export interface Check {
+  name: string;
+  state: string;
+  bucket: string;
+  link: string;
+}
+
+export interface PullRequestState {
+  number: number;
+  url: string;
+  head: string;
+  base: string;
+  title: string;
+  body: string;
+  state: "OPEN" | "MERGED" | "CLOSED";
+  mergeCommit: { oid: string } | null;
+}
+
+export interface GhState {
+  origin: string;
+  prs: PullRequestState[];
+  /** What each `pr checks` call answers, in turn; the last one repeats. */
+  checks: Check[][];
+  calls: string[];
+}
+
+const file = process.env.STAND_IN_GH!;
+const state = JSON.parse(readFileSync(file, "utf8")) as GhState;
+const args = process.argv.slice(2);
+const option = (name: string): string => args[args.indexOf(name) + 1] ?? "";
+const command = args.slice(0, 2).join(" ");
+state.calls.push(command);
+
+let output = "";
+let exitCode = 0;
+if (command === "pr list") {
+  output = JSON.stringify(state.prs.filter((pr) => pr.head === option("--head") && pr.state === "OPEN"));
+} else if (command === "pr create") {
+  const number = state.prs.length + 1;
+  const url = `https://github.example/owner/shop/pull/${number}`;
+  const body = readFileSync(option("--body-file"), "utf8");
+  const fields = { head: option("--head"), base: option("--base"), title: option("--title"), body };
+  state.prs.push({ number, url, ...fields, state: "OPEN", mergeCommit: null });
+  output = url;
+} else if (command === "pr view") {
+  const pr = state.prs.find((entry) => entry.url === args[2] || String(entry.number) === args[2])!;
+  const ref = `refs/heads/${pr.head}`;
+  const headRefOid = execFileSync("git", ["-C", state.origin, "rev-parse", ref], { encoding: "utf8" }).trim();
+  output = JSON.stringify({ state: pr.state, mergeCommit: pr.mergeCommit, headRefOid });
+} else if (command === "pr checks") {
+  const checks = (state.checks.length > 1 ? state.checks.shift() : state.checks[0]) ?? [];
+  output = checks.length > 0 ? JSON.stringify(checks) : "";
+  if (checks.some((check) => check.bucket === "pending")) exitCode = 8;
+  else if (checks.length === 0 || checks.some((check) => check.bucket === "fail")) exitCode = 1;
+} else if (args[0] === "api") {
+  output = "Quality gate failed\n1 new code smell in src/zone.txt";
+} else {
+  exitCode = 2;
+}
+writeFileSync(file, JSON.stringify(state));
+process.stdout.write(output);
+process.exitCode = exitCode;

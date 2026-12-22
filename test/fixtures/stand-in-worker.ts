@@ -1,6 +1,6 @@
 /**
- * A worker for tests, run in place of `tirion`: it reads the task on stdin and plays the Detective
- * or the Fixer from a script. `node stand-in-worker.ts <script.json> -C <dir> --mode ask|build -o <file> ...`
+ * A worker for tests, run in place of `tirion`: it reads the task on stdin and plays the Detective,
+ * the Fixer or the Reviewer from a script. `node stand-in-worker.ts <script.json> -C <dir> --mode ask|build -o <file> ...`
  */
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,14 +17,18 @@ export interface Script {
   detective: Step[];
   /** By attempt. */
   fixer: Step[];
+  /** By attempt; it approves when it has no step. */
+  reviewer?: Step[];
 }
 
 const [scriptFile = "", ...args] = process.argv.slice(2);
 const option = (name: string): string => args[args.indexOf(name) + 1] ?? "";
 const script = JSON.parse(readFileSync(scriptFile, "utf8")) as Script;
 const task = JSON.parse(readFileSync(0, "utf8"));
-const role = option("--mode") === "ask" ? "detective" : "fixer";
-const step = script[role][(task.attempt ?? 1) - 1]!;
+const reading = option("--mode") === "ask";
+const role = reading ? (task.diff === undefined ? "detective" : "reviewer") : "fixer";
+const approval: Step = { answer: { verdict: "approve", reasons: ["The cause is removed."] } };
+const step = script[role]?.[(task.attempt ?? 1) - 1] ?? approval;
 const environment = Object.keys(process.env).sort((a, b) => a.localeCompare(b));
 appendFileSync(`${scriptFile}.calls`, `${JSON.stringify({ role, task, args, environment })}\n`);
 

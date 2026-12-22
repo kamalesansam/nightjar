@@ -1,90 +1,33 @@
+import { createSandbox, GOOD, sonar, STAND_IN, TEST_FILE, TEST_ID, type Options } from "./fixtures/sandbox.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { after, test, type TestContext } from "node:test";
+import { test, type TestContext } from "node:test";
 import { openCase, resumeCases } from "../src/case.ts";
 import { listCases, slugFor } from "../src/casefile.ts";
 import { parseConfig } from "../src/config.ts";
 import { ledgerFile } from "../src/hunt.ts";
 import { openLedger } from "../src/ledger.ts";
 import { headCommit } from "../src/target.ts";
-import type { Script, Step } from "./fixtures/stand-in-worker.ts";
-import { rawConfig, runRecord, tempDir } from "./helpers.ts";
+import { openRegistry } from "../src/registry.ts";
+import type { Step } from "./fixtures/stand-in-worker.ts";
+import { quiet, runRecord, tempDir } from "./helpers.ts";
 
-const STAND_IN = resolve("test/fixtures/stand-in-worker.ts");
 const CLI = resolve("src/cli.ts");
 
-/** The suite's one test fails in the time zone that `src/zone.txt` names. */
-const RUN_SUITE = `
-const { readFileSync, writeFileSync } = require("node:fs");
-const junit = process.argv[4] ?? process.env.JUNIT_FILE;
-const bad = readFileSync("src/zone.txt", "utf8").trim() === process.env.TZ;
-writeFileSync(junit, '<testsuite><testcase classname="test/zone.test.js" name="zone &gt; holds">' +
-  (bad ? '<failure message="wrong zone"/>' : '') + '</testcase></testsuite>');
-process.exit(bad ? 1 : 0);
-`;
-
-const TEST_FILE = `describe("zone", () => {
-  it("holds", () => {
-    expect(zone()).toBe("here");
-  });
-});
-`;
-
-const TEST_ID = "test/zone.test.js::zone > holds";
-
-// Omega encrypts its stores with a key in its home: keep the tests out of the user's, and readable.
-const omegaHome = mkdtempSync(join(tmpdir(), "nightjar-omega-"));
-process.env.OMEGA_HOME = omegaHome;
-process.env.OMEGA_STORE_ENCRYPTION = "off";
-after(() => rmSync(omegaHome, { recursive: true, force: true }));
-
-const DIAGNOSIS = {
-  category: "time zone",
-  rootCause: "The code reads the local zone. It should not.",
-  fixBelongs: "code",
-  plan: "Use UTC.",
-  files: ["src/zone.txt"],
-  confidence: 0.9,
-};
-
-const GOOD: Step = { files: { "src/zone.txt": "nowhere\n" }, answer: { changed: "the zone", why: "no zone fails" } };
 const SKIPS: Step = {
   files: { "test/zone.test.js": TEST_FILE.replace("it(", "it.skip(") },
   answer: { changed: "skipped it", why: "green" },
 };
 const USELESS: Step = { files: { "src/note.txt": "hm\n" }, answer: { changed: "a note", why: "hope" } };
 
-function fixture(t: TestContext, fixer: Step[]) {
+function fixture(t: TestContext, fixer: Step[], options: Options = {}) {
   const root = tempDir(t);
-  const target = join(root, "target");
-  for (const folder of ["src", "test"]) mkdirSync(join(target, folder), { recursive: true });
-  writeFileSync(join(target, "suite.js"), RUN_SUITE);
-  writeFileSync(join(target, "one.js"), RUN_SUITE);
-  writeFileSync(join(target, "src", "zone.txt"), "America/Los_Angeles\n");
-  writeFileSync(join(target, "test", "zone.test.js"), TEST_FILE);
-  writeFileSync(join(target, ".gitignore"), "node_modules/\n");
-  const git = (...args: string[]) =>
-    execFileSync("git", ["-C", target, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args]);
-  git("init", "-q", "-b", "main");
-  git("add", ".");
-  git("commit", "-q", "-m", "suite");
-
-  const scriptFile = join(root, "script.json");
-  const script: Script = { detective: [{ answer: DIAGNOSIS }], fixer };
-  writeFileSync(scriptFile, JSON.stringify(script));
-  const raw = {
-    ...rawConfig(),
-    install: ["node", "-e", "require('fs').mkdirSync('node_modules')"],
-    verify: { testRuns: 3, suiteRuns: 2 },
-    worker: { command: [process.execPath, STAND_IN, scriptFile], timeoutSeconds: 60 },
-  };
-  writeFileSync(join(root, "nightjar.config.json"), JSON.stringify(raw));
-  const config = parseConfig(raw, root);
+  const sandbox = createSandbox(root, { ...options, fixer });
+  const { target, git, scriptFile, gh } = sandbox;
+  const config = parseConfig(sandbox.raw, root);
 
   const ledger = openLedger(ledgerFile(config));
   const commit = headCommit(config.target);
@@ -102,13 +45,16 @@ function fixture(t: TestContext, fixer: Step[]) {
       : [];
   const id = slugFor(TEST_ID);
   const worktree = join(root, "state", "worktrees", id);
-  return { root, config, git, calls, id, worktree, target };
+  const roles = (): string[] => calls().map((call) => call.role);
+  /** What `origin` holds on the case's branch. */
+  const pushed = (...args: string[]): string =>
+    execFileSync("git", ["-C", sandbox.origin, ...args, `refs/heads/nightjar/${id}`], { encoding: "utf8" }).trim();
+  return { root, config, git, gh, calls, roles, pushed, id, worktree, target };
 }
 
-const quiet = (t: TestContext) => t.mock.method(process.stdout, "write", () => true);
 
 test("takes a case to verified and leaves the target alone", async (t) => {
-  const { root, config, calls, id, worktree, target } = fixture(t, [GOOD]);
+  const { root, config, calls, id, worktree, target, gh, pushed } = fixture(t, [GOOD]);
   process.env.NIGHTJAR_TEST_SECRET = "hidden";
   t.after(() => delete process.env.NIGHTJAR_TEST_SECRET);
   const output = quiet(t);
@@ -117,8 +63,20 @@ test("takes a case to verified and leaves the target alone", async (t) => {
   output.mock.restore();
 
   assert.deepEqual([record.status, record.step, again.status], ["verified", "record", "verified"]);
-  const [detective, fixer, ...more] = calls();
+  const [detective, fixer, reviewer, ...more] = calls();
   assert.deepEqual(more, []);
+  assert.ok(reviewer.role === "reviewer" && reviewer.args.includes("ask"));
+  assert.match(reviewer.task.diff, /-America\/Los_Angeles\n\+nowhere/);
+  assert.ok(reviewer.task.guardRules.length > 0);
+  assert.match(fixer.args.join(" "), /--access workspace --prompt-permission-mode fail-on-ask/);
+  assert.ok(fixer.args.includes(worktree) && !fixer.args.includes("--output-schema"));
+  assert.deepEqual([record.sonar, record.pr?.number], ["passed", 1]);
+  const [pr] = gh().prs;
+  assert.deepEqual([gh().prs.length, pr!.head, pr!.base], [1, `nightjar/${id}`, "main"]);
+  assert.match(pr!.body, /coding agent made this change\. A human should review[\s\S]*\| America\/Los_Angeles \| 2 \| 2 \| 100% \|/);
+  assert.match(pr!.body, /time zone[\s\S]*the zone[\s\S]*3 test runs, 2 suite runs/);
+  assert.match(pushed("log", "-1", "--format=%B"), /zone > holds[\s\S]*Cause: The code[\s\S]*3 test runs, 2 suite runs passed/);
+  assert.equal((await openRegistry(root).get(TEST_ID))!.status, "fix-proposed");
   assert.deepEqual([detective.role, detective.task.evidence.failures, detective.task.evidence.passes], ["detective", 2, 6]);
   assert.equal(fixer.task.diagnosis.category, "time zone");
   assert.ok(detective.args.includes("ask") && fixer.args.includes("build"));
@@ -141,7 +99,7 @@ test("gives the Fixer the guard's reason and accepts its second fix", async (t) 
   output.mock.restore();
 
   assert.equal(record.status, "verified");
-  assert.deepEqual(calls().map((call) => call.role), ["detective", "fixer", "fixer"]);
+  assert.deepEqual(calls().map((call) => call.role), ["detective", "fixer", "fixer", "reviewer"]);
   assert.match(calls()[2].task.previousFailure, /guard rule "(deleted-test|skip)" failed/);
   assert.equal(readFileSync(join(worktree, "test", "zone.test.js"), "utf8"), TEST_FILE, "the first diff is undone");
 });
@@ -156,7 +114,86 @@ test("ends needs-human after a second failure, from verify or from the worker", 
 
   assert.equal(record.status, "needs-human");
   assert.match(record.reason!, /answer is unusable/);
-  assert.match(calls()[2].task.previousFailure, /test run 1 of 3 \(America\/Los_Angeles.*wrong zone/);
+  assert.match(calls()[3].task.previousFailure, /test run 1 of 3 \(America\/Los_Angeles.*wrong zone/);
+});
+
+test("counts a Reviewer's rejection like a guard failure", async (t) => {
+  const reviewer: Step[] = [{ answer: { verdict: "reject", reasons: ["A loose assertion."] } }, { answer: "nonsense" }];
+  const { config, calls, roles, gh } = fixture(t, [GOOD, GOOD], { reviewer });
+  const output = quiet(t);
+  const record = await openCase(config, TEST_ID);
+  output.mock.restore();
+
+  assert.deepEqual(roles(), ["detective", "fixer", "reviewer", "fixer", "reviewer"]);
+  assert.match(calls()[3].task.previousFailure, /Reviewer rejected the fix: A loose assertion\./);
+  assert.match(record.reason!, /Reviewer rejected.*unusable/);
+  assert.deepEqual([record.status, gh().prs], ["needs-human", []]);
+});
+
+const SECOND: Step = { files: { "src/note.txt": "clean\n" }, answer: { changed: "the smell", why: "tidier" } };
+
+test("sends a failed SonarQube check back to the Fixer once and adds a commit", async (t) => {
+  const checks = [[sonar("pending")], [sonar("fail")], [sonar("pass")]];
+  const { config, calls, gh, pushed } = fixture(t, [GOOD, SECOND], { checks });
+  const output = quiet(t);
+  const record = await openCase(config, TEST_ID);
+  output.mock.restore();
+
+  assert.deepEqual([record.status, record.sonar, record.reason], ["verified", "passed", undefined]);
+  assert.match(calls()[3].task.previousFailure, /SonarQube check failed \(https:\/\/sonar.example\/fail\): Quality gate/);
+  assert.equal(pushed("rev-list", "--count", "--end-of-options"), "3", "the suite, the fix and the second fix");
+  assert.equal(gh().prs.length, 1);
+});
+
+for (const [name, checks, fixAttempts, outcome, reason] of [
+  ["a check that fails twice", [[sonar("fail")]], 2, "failed", /SonarQube check failed: https/],
+  ["a check with no second attempt", [[sonar("fail")]], 1, "failed", /SonarQube check failed/],
+  ["a check that never finishes", [[sonar("pending")]], 2, "timed-out", /SonarQube check timed-out/],
+  ["no check at all", [[]], 2, "absent", /SonarQube check absent/],
+] as const) {
+  test(`leaves the pull request open and asks a human after ${name}`, async (t) => {
+    const options = { checks: checks.map((poll) => [...poll]) };
+    const { config, gh } = fixture(t, [GOOD, SECOND], options);
+    config.budgets.fixAttempts = fixAttempts;
+    config.sonar.waitMinutes = 0.005;
+    const output = quiet(t);
+    const record = await openCase(config, TEST_ID);
+    output.mock.restore();
+
+    assert.deepEqual([record.status, record.sonar], ["needs-human", outcome]);
+    assert.match(record.reason!, reason);
+    assert.deepEqual(gh().prs.map((pr) => pr.state), ["OPEN"]);
+    assert.ok(!gh().calls.includes("pr merge") && !gh().calls.includes("pr close"));
+  });
+}
+
+test("says why when the fix that answers SonarQube fails its checks", async (t) => {
+  const skipping: Step = { files: { "test/zone.test.js": TEST_FILE.replace("it(", "it.skip(") }, answer: SECOND.answer };
+  const { config } = fixture(t, [GOOD, skipping], { checks: [[sonar("fail")]] });
+  const output = quiet(t);
+  const record = await openCase(config, TEST_ID);
+  output.mock.restore();
+
+  assert.equal(record.status, "needs-human");
+  assert.match(record.reason!, /SonarQube failed, and so did the second fix: guard rule/);
+});
+
+test("starts over, from a fresh branch, for a case of an older commit", async (t) => {
+  const { root, config, git, id, worktree } = fixture(t, [GOOD]);
+  const output = quiet(t);
+  await openCase(config, TEST_ID);
+  git("commit", "-q", "--allow-empty", "-m", "later");
+  git("push", "-q", "origin", `:nightjar/${id}`);
+  const ledger = openLedger(ledgerFile(config));
+  const commit = headCommit(config.target);
+  for (const record of ledger.read()) ledger.append({ ...record, run: record.run + 8, commit });
+  const record = await openCase(config, TEST_ID);
+  output.mock.restore();
+
+  assert.deepEqual([record.commit, record.status], [commit, "verified"]);
+  const parent = execFileSync("git", ["-C", worktree, "rev-parse", "HEAD~1"], { encoding: "utf8" }).trim();
+  assert.equal(parent, commit);
+  assert.deepEqual(listCases(root).length, 1);
 });
 
 test("stops at a failed diagnosis, resumes it, and lists the case on the command line", async (t) => {
@@ -172,7 +209,7 @@ test("stops at a failed diagnosis, resumes it, and lists the case on the command
   output.mock.restore();
 
   assert.equal(record!.status, "verified");
-  assert.deepEqual(calls().map((call) => call.role), ["detective", "detective", "detective", "fixer"]);
+  assert.deepEqual(calls().map((call) => call.role), ["detective", "detective", "detective", "fixer", "reviewer"]);
   const nightjar = (...args: string[]) =>
     execFileSync(process.execPath, [CLI, ...args, "--config", join(root, "nightjar.config.json")], {
       cwd: root,
@@ -196,12 +233,13 @@ test("asks again without the schema when the worker's model cannot enforce one",
 await import(${JSON.stringify(STAND_IN)});\n`,
   );
   config.worker.command = [process.execPath, wrapper, join(root, "script.json")];
+  config.worker.outputSchema = true;
   const output = quiet(t);
   const record = await openCase(config, TEST_ID);
   output.mock.restore();
 
   assert.equal(record.status, "verified");
-  assert.equal(calls().length, 2);
+  assert.equal(calls().length, 3);
 });
 
 test("opens a case only for a flaky test", async (t) => {
@@ -244,7 +282,7 @@ test("resumes a case killed during fix without diagnosing again", async (t) => {
   output.mock.restore();
 
   assert.equal(record!.status, "verified");
-  assert.deepEqual(calls().map((call) => call.role), ["detective", "fixer", "fixer"]);
+  assert.deepEqual(calls().map((call) => call.role), ["detective", "fixer", "fixer", "reviewer"]);
   const sessions = readFileSync(join(root, "state", "subagent-sessions.json"), "utf8");
   assert.doesNotMatch(sessions, /"status": "running"/);
   await until(() => {

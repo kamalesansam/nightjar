@@ -14,16 +14,17 @@ export interface Worktree {
   base: string;
 }
 
-function git(path: string, ...args: string[]): string {
+export function git(path: string, ...args: string[]): string {
   return execFileSync(resolveTool("git"), ["-C", path, ...args], {
     encoding: "utf8",
     env: toolEnv(),
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: 64 * 1024 * 1024,
+    timeout: 120_000,
   });
 }
 
-function succeeds(path: string, ...args: string[]): boolean {
+export function succeeds(path: string, ...args: string[]): boolean {
   try {
     git(path, ...args);
     return true;
@@ -79,9 +80,31 @@ export async function installDependencies(install: Install): Promise<boolean> {
   return true;
 }
 
-/** Puts the worktree back to its base, keeping installed dependencies, so a fix attempt starts clean. */
-export function resetWorktree({ path, base }: Worktree): void {
-  git(path, "reset", "--quiet", "--hard", base, "--");
+/** Removes the worktree and local branch of an earlier case, so that a new one starts from the target. */
+export function discardWorktree(target: Config["target"], path: string, branch: string): void {
+  rmSync(path, { recursive: true, force: true });
+  git(target.path, "worktree", "prune");
+  if (succeeds(target.path, "rev-parse", "--verify", `refs/heads/${branch}`)) {
+    git(target.path, "branch", "--quiet", "-D", "--", branch);
+  }
+}
+
+/** The whole change against the base as text, new files included. */
+export function diffText(worktree: Worktree): string {
+  const { path, base } = worktree;
+  const tracked = git(path, "diff", "--no-renames", base, "--");
+  const added = readChanges(worktree).filter(
+    (change) => change.before === null && !succeeds(path, "ls-files", "--error-unmatch", "--", change.path),
+  );
+  return tracked + added.map((change) => `\nnew file ${change.path}\n${change.after ?? ""}`).join("");
+}
+
+/**
+ * Puts the worktree back to `commit`, by default its base, keeping installed dependencies, so a fix
+ * attempt starts clean.
+ */
+export function resetWorktree({ path, base }: Worktree, commit = base): void {
+  git(path, "reset", "--quiet", "--hard", commit, "--");
   git(path, "clean", "--quiet", "-fd", "-e", "node_modules");
 }
 

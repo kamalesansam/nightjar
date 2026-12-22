@@ -22,6 +22,16 @@ export type Rule = "no-change" | "outside-folders" | "deleted-test" | "skip" | "
 
 export type Verdict = { passed: true } | { passed: false; rule: Rule; reason: string };
 
+/** The rules in words, for the Reviewer. */
+export const GUARD_RULES = [
+  "The fix changes at least one file, and only files in the source and test folders.",
+  "No test is deleted.",
+  "No skip, only or todo is added.",
+  "The flaky test keeps its expect and assert lines, and none is loosened.",
+  "No retry option or retry wrapper is added.",
+  "No timeout is raised to hide the problem.",
+];
+
 /** Where the string that opens at `at` ends, or -1 when it is not closed. Only a template spans lines. */
 function stringEnd(code: string, at: number): number {
   const quote = code[at];

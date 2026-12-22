@@ -5,12 +5,16 @@ import { listCases, type Case } from "./casefile.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { hunt, ledgerFile } from "./hunt.ts";
 import { openLedger } from "./ledger.ts";
+import { formatRegistry, formatStatus, runNight } from "./night.ts";
 import { formatTriage } from "./table.ts";
 import { headCommit } from "./target.ts";
 import { childPath } from "./tools.ts";
 import { triage } from "./triage.ts";
 
-const USAGE = `usage: nightjar hunt --runs N [--config file]
+const USAGE = `usage: nightjar night --hours H [--config file]
+       nightjar status [--config file]
+       nightjar registry [--config file]
+       nightjar hunt --runs N [--config file]
        nightjar triage [--config file]
        nightjar case open <test-id> [--config file]
        nightjar case list [--config file]
@@ -42,11 +46,19 @@ async function main(argv: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { runs: { type: "string" }, config: { type: "string", default: "nightjar.config.json" } },
+    options: {
+      runs: { type: "string" },
+      hours: { type: "string" },
+      config: { type: "string", default: "nightjar.config.json" },
+    },
   });
   if (positionals[0] === "case") return caseCommand(loadConfig(values.config), positionals.slice(1));
   const command = positionals.length === 1 ? positionals[0] : undefined;
   if (command === "triage") return printTriage(loadConfig(values.config));
+  if (command === "status") return console.log(formatStatus(loadConfig(values.config)));
+  if (command === "registry") return console.log(await formatRegistry(loadConfig(values.config)));
+  const hours = Number(values.hours);
+  if (command === "night" && Number.isFinite(hours) && hours > 0) return runNight(loadConfig(values.config), hours);
   const runs = Number(values.runs);
   if (command === "hunt" && Number.isInteger(runs) && runs > 0) return hunt(loadConfig(values.config), runs);
   throw new Error(USAGE);

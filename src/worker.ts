@@ -14,9 +14,17 @@ import type { Log } from "./logger.ts";
 import { within } from "./paths.ts";
 import { childPath, resolveTool, toolEnv } from "./tools.ts";
 
-export type Role = "detective" | "fixer";
+export type Role = "detective" | "fixer" | "reviewer";
 
-const MODES: Record<Role, string> = { detective: "ask", fixer: "build" };
+/**
+ * The Fixer is the one that writes. `--access workspace` keeps its writes in its `-C` folder, and
+ * `fail-on-ask` refuses what would need an approval: approving asks would let it write anywhere.
+ */
+const ACCESS: Record<Role, string[]> = {
+  detective: ["--mode", "ask", "--prompt-permission-mode", "auto-approve-ask"],
+  fixer: ["--mode", "build", "--access", "workspace", "--prompt-permission-mode", "fail-on-ask"],
+  reviewer: ["--mode", "ask", "--prompt-permission-mode", "auto-approve-ask"],
+};
 const PROMPTS = fileURLToPath(new URL("../prompts/", import.meta.url));
 /** The supervisor's limit comes after the worker's own `--timeout`, so the worker stops first. */
 const GRACE_SECONDS = 30;
@@ -66,14 +74,15 @@ function stopOrphans(answerFile: string): void {
   }
 }
 
-export function createWorkers(config: Config, log: Log): Workers {
+/** `beforeSession` runs before each session starts, and throws to refuse it. */
+export function createWorkers(config: Config, log: Log, beforeSession: () => void = () => {}): Workers {
   const supervisor = new SubagentSupervisor({
     // The same id in every process: a supervisor only sweeps the sessions filed under its own.
     supervisorId: `nightjar:${config.root}`,
     store: new FileSubagentSessionStore(within(config.root, join("state", "subagent-sessions.json"))),
   });
-  const { command, timeoutSeconds } = config.worker;
-  let enforceSchema = true;
+  const { command, timeoutSeconds, outputSchema } = config.worker;
+  let enforceSchema = outputSchema;
 
   async function launch(job: Job) {
     const schemaFile = join(PROMPTS, `${job.role}.schema.json`);
@@ -89,10 +98,7 @@ export function createWorkers(config: Config, log: Log): Workers {
         job.cwd,
         "--prompt",
         `${instructions}\nThe answer must satisfy this JSON Schema:\n${schema}`,
-        "--mode",
-        MODES[job.role],
-        "--prompt-permission-mode",
-        "auto-approve-ask",
+        ...ACCESS[job.role],
         ...(enforceSchema ? ["--output-schema", `@${schemaFile}`] : []),
         "-o",
         job.answerFile,
@@ -106,6 +112,8 @@ export function createWorkers(config: Config, log: Log): Workers {
     mkdirSync(dirname(job.answerFile), { recursive: true });
     rmSync(job.answerFile, { force: true });
 
+    beforeSession();
+    const startedAt = Date.now();
     const session = await supervisor.start({
       profile,
       sandbox: new LocalSandbox({ mode: "local", root: job.cwd, inheritEnv: false }),
@@ -123,7 +131,8 @@ export function createWorkers(config: Config, log: Log): Workers {
     process.once("SIGTERM", stop);
     try {
       const done = await supervisor.wait(session.id);
-      log(job.role, `worker session ${session.id} ${done.status}`);
+      const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
+      log(job.role, `worker session ${session.id} ${done.status} after ${seconds}s`);
       return done;
     } finally {
       process.off("SIGINT", stop);

@@ -41,3 +41,14 @@ export function runRecord(tests: Record<string, TestStatus>, fields: Partial<Run
     ...fields,
   };
 }
+
+/**
+ * Keeps Nightjar's log lines off the screen. Only those: the test runner reports on stdout too, and
+ * may do so while the test is running.
+ */
+export function quiet(t: TestContext) {
+  const write = process.stdout.write.bind(process.stdout);
+  return t.mock.method(process.stdout, "write", (chunk: string | Uint8Array, ...rest: never[]) =>
+    typeof chunk === "string" && /^\d{4}-\d\d-\d\dT/.test(chunk) ? true : write(chunk, ...rest),
+  );
+}

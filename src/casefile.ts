@@ -13,6 +13,13 @@ export interface Case {
   /** The step that is running, or that ran last. */
   step: string;
   reason?: string;
+  /** The night that opened the case, when one did. */
+  night?: string;
+  pr?: { number: number; url: string };
+  /** How the SonarQube check on the pull request ended. */
+  sonar?: "passed" | "failed" | "timed-out" | "absent";
+  /** Known flaky tests that failed during the verification of the fix. */
+  knownFlakyFailures?: string[];
   updatedAt: string;
 }
 

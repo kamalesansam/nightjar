@@ -32,9 +32,14 @@
   },
   "budgets": {
     "runTimeoutSeconds": 300,
-    "huntMinutes": 360
+    "huntMinutes": 360,
+    "reserveMinutes": 25,
+    "workerSessions": 40,
+    "fixAttempts": 2,
+    "pauseSeconds": 30
   },
+  "sonar": { "waitMinutes": 20, "pollSeconds": 30 },
   "verify": { "testRuns": 40, "suiteRuns": 5 },
   "guard": { "maxTimeoutMs": 10000 },
-  "worker": { "command": ["tirion"], "timeoutSeconds": 900 }
+  "worker": { "command": ["tirion"], "timeoutSeconds": 900, "outputSchema": false }
 }
