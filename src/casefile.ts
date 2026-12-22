@@ -1,9 +1,41 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileName, isFileName, within } from "./paths.ts";
+import { timestamp } from "./logger.ts";
+import { fileName, isFileName, relativePaths, within } from "./paths.ts";
+import type { Setting } from "./suite.ts";
 
-export type CaseStatus = "open" | "verified" | "needs-human";
+/** `fix-regressed`: a verified fix whose test failed again in the soak. */
+export type CaseStatus = "open" | "verified" | "needs-human" | "fix-regressed";
+
+/** What the runs of one test proved, and what the soak needs to run it again. */
+export interface Verified {
+  /** The failure rate of the base commit under `settings`. */
+  rate: number;
+  /** Runs in a row it takes to get under `verify.maxLuck`. */
+  needed: number;
+  /** Runs of the test that passed in a row during verification. */
+  done: number;
+  /** The chance that a test still failing at `rate` would have passed them all. */
+  chance: number;
+  /** `verify.maxTestRuns` allowed fewer runs than `needed`. */
+  capped: boolean;
+  summary: string;
+  file: string;
+  name: string;
+  /** The settings the test used to fail with. */
+  settings: Setting[];
+}
+
+export interface Soak {
+  runs: number;
+  failures: number;
+  lastAt: string;
+  /** What the verification runs and the soak runs say together. */
+  summary: string;
+  /** The run that showed the fix did not hold. */
+  failure?: { run: number; setting: Setting; seed: string; message: string; output: string };
+}
 
 export interface Case {
   id: string;
@@ -20,6 +52,9 @@ export interface Case {
   sonar?: "passed" | "failed" | "timed-out" | "absent";
   /** Known flaky tests that failed during the verification of the fix. */
   knownFlakyFailures?: string[];
+  /** Of the last attempt that was verified. */
+  verification?: Verified;
+  soak?: Soak;
   updatedAt: string;
 }
 
@@ -35,6 +70,16 @@ export const casesDir = (root: string): string => within(root, join("state", "ca
 
 export const caseDir = (root: string, id: string): string => within(casesDir(root), fileName(id));
 
+export const worktreeDir = (root: string, id: string): string =>
+  within(root, join("state", "worktrees", fileName(id)));
+
+/** The soak totals of a case on one line, or undefined when it has not been soaked. */
+export function soakLine({ soak }: Case): string | undefined {
+  if (!soak) return undefined;
+  const last = timestamp(new Date(soak.lastAt));
+  return `soak: ${soak.runs} runs, ${soak.failures} failures, last ${last}`;
+}
+
 export function readCase(root: string, id: string): Case | undefined {
   try {
     const saved = JSON.parse(readFileSync(within(caseDir(root, id), "case.json"), "utf8")) as Case;
@@ -46,8 +91,10 @@ export function readCase(root: string, id: string): Case | undefined {
   }
 }
 
-export function writeCase(root: string, record: Omit<Case, "updatedAt">): Case {
-  const saved = { ...record, updatedAt: new Date().toISOString() };
+/** `updatedAt` says when the case itself last moved: a soak keeps it, so it stays with its night. */
+export function writeCase(root: string, record: Omit<Case, "updatedAt">, updatedAt = new Date().toISOString()): Case {
+  const reason = record.reason === undefined ? undefined : relativePaths(record.reason, root);
+  const saved = { ...record, reason, updatedAt };
   const dir = caseDir(root, record.id);
   mkdirSync(dir, { recursive: true });
   const file = within(dir, "case.json");

@@ -13,7 +13,7 @@ import {
 } from "@future-agi/omega-core";
 import type { Config } from "./config.ts";
 import { openLedger, type Ledger } from "./ledger.ts";
-import { createLogger, localDate, nightLog, type Log } from "./logger.ts";
+import { createLogger, localDate, type Log } from "./logger.ts";
 import { within } from "./paths.ts";
 import { runOnce } from "./runner.ts";
 import { syncTarget } from "./target.ts";
@@ -129,7 +129,7 @@ export function batchRunner(hunting: Hunting): (runs: number) => Promise<void> {
 /** Runs the suite `runs` times, one workflow run per batch, until done or out of time. */
 export async function hunt(config: Config, runs: number): Promise<void> {
   const night = localDate(new Date());
-  const log = createLogger(nightLog(config.root, night));
+  const log = createLogger(config.root, night);
   const batch = batchRunner({ config, ledger: openLedger(ledgerFile(config)), night, log });
   const deadline = Date.now() + config.budgets.huntMinutes * 60_000;
   log("hunt", `starting ${runs} runs of ${config.target.repo}`);

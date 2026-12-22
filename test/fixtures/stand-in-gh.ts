@@ -31,6 +31,7 @@ export interface GhState {
   checks: Check[][];
   calls: string[];
   issues?: { number: number; title: string; url: string; body: string }[];
+  comments?: { id: number; pr: number; body: string }[];
 }
 
 const file = process.env.STAND_IN_GH!;
@@ -71,6 +72,18 @@ if (command === "pr list") {
   output = url;
 } else if (command === "issue edit") {
   state.issues![Number(args[2]) - 1]!.body = readFileSync(option("--body-file"), "utf8");
+} else if (args[0] === "api" && args.some((arg) => /\/comments(\/\d+)?$/.test(arg))) {
+  const path = args.find((arg) => arg.startsWith("repos/"))!;
+  const target = Number(/(\d+)(?:\/comments)?$/.exec(path)![1]);
+  const field = args.find((arg) => arg.startsWith("body=@"));
+  state.comments ??= [];
+  if (!field) {
+    output = state.comments.filter((entry) => entry.pr === target).map((entry) => JSON.stringify(entry)).join("\n");
+  } else if (args.includes("PATCH")) {
+    state.comments.find((entry) => entry.id === target)!.body = readFileSync(field.slice(6), "utf8");
+  } else {
+    state.comments.push({ id: state.comments.length + 1, pr: target, body: readFileSync(field.slice(6), "utf8") });
+  }
 } else if (args[0] === "api") {
   output = "Quality gate failed\n1 new code smell in src/zone.txt";
 } else {

@@ -60,6 +60,7 @@ test("a night where nothing flaked says so, with every section in order", () => 
     "# Nightjar morning report, 2026-12-22",
     "## While you slept",
     "## Flaky tests",
+    "## Soak",
     "## What went wrong",
     "## Needs you",
     "## Left alone",
@@ -97,7 +98,7 @@ test("a night with a restart and a failed fix reports both, with times", () => {
     logLine("01:11:00", "guard", "case zone-1 started"),
     logLine("01:11:01", "guard", 'guard rule "no-skip" failed: it adds a skip'),
     logLine("01:12:00", "review", "rejected: the assertion — once exact — is loose"),
-    logLine("01:13:00", "verify", "failed: the test failed in run 7 of 40 in /home/me/night"),
+    logLine("01:13:00", "verify", "failed: the test failed in run 7 of 40 in /home/me/nightjar/state/cases, on /home/me/nightjar-sample-shop"),
     logLine("01:13:00", "verify", "case zone-1 finished in 30.0s"),
     logLine("01:14:00", "sonar_check", "SonarQube timed-out https://sonar.example/1"),
     logLine("01:15:00", "sonar_recheck", "SonarQube absent"),
@@ -115,7 +116,7 @@ test("a night with a restart and a failed fix reports both, with times", () => {
         { role: "fixer", startedAt: at("00:10:00"), durationMs: 99_000 },
       ],
       log,
-      hide: [["/home/me", "~"]],
+      root: "/home/me/nightjar",
     }),
   );
 
@@ -131,7 +132,7 @@ test("a night with a restart and a failed fix reports both, with times", () => {
     "- 01:10:00 We were restarted. We resumed `zone` at the fix step, and the hunt went on at run 11.",
     '- 01:11:01 `zone`. The fix broke a rule: guard rule "no-skip" failed: it adds a skip',
     "- 01:12:00 `zone`. The Reviewer rejected the fix: the assertion, once exact, is loose",
-    "- 01:13:00 `zone`. Verification failed: the test failed in run 7 of 40 in ~/night",
+    "- 01:13:00 `zone`. Verification failed: the test failed in run 7 of 40 in state/cases, on ../nightjar-sample-shop",
     "- 01:14:00 `zone`. The SonarQube check did not finish in time: https://sonar.example/1",
     "- 01:15:00 `zone`. The SonarQube check never appeared",
     "- 01:16:00 `other`. The case stopped at diagnose: the detective worker timed out",
@@ -140,6 +141,30 @@ test("a night with a restart and a failed fix reports both, with times", () => {
   ]);
   assert.match(section(report, "Needs you"), /gave up on `zone`: verification failed in run 7 of 40\. .*`state\/cases\/zone-1\/`/);
   assert.match(section(report, "Left alone"), /did not touch them\.\n\n- `dead`: failed 10 of 10 runs/);
+});
+
+test("shows the soak totals, and asks for a person when a fix of an earlier night did not hold", () => {
+  const soaked: ReportCase = {
+    id: "zone-1",
+    testId: "zone",
+    commit: "abc",
+    status: "fix-regressed",
+    step: "record",
+    updatedAt: "2026-12-20T01:00:00.000Z",
+    pr: { number: 3, url: "https://github.example/pull/3" },
+    soak: { runs: 40, failures: 1, lastAt: at("01:30:00"), summary: "the fix did not hold." },
+  };
+  const log = [
+    logLine("01:30:00", "soak", "zone: ran 20 times in 30.0s; in all 40 runs, 1 failures. the fix did not hold."),
+    logLine("01:30:00", "soak", "zone: the fix did not hold: soak run 40 failed: wrong zone"),
+  ].join("\n");
+  const report = buildReport(records({ cases: [soaked], log }));
+
+  assert.match(section(report, "Soak"), /\| zone +\| 40 +\| 1 +\| https:[\s\S]*- `zone`: the fix did not hold\./);
+  assert.match(section(report, "What went wrong"), /`zone`\. In the soak: the fix did not hold: soak run 40 failed/);
+  assert.match(section(report, "Needs you"), /Do not merge https:\/\/github\.example\/pull\/3 as it is/);
+  assert.match(report, /verification 0 s, soak 30 s\)/);
+  assert.match(report, /nothing|found 1 flaky test, opened 0 pull requests/);
 });
 
 test("a shift that has not ended says so, and takes its end from the log when the state has none", () => {

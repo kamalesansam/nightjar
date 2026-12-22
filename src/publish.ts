@@ -161,6 +161,8 @@ export interface Proof {
   /** Such as "40 test runs, 5 suite runs". */
   runs: string;
   knownFailures: string[];
+  /** What the test runs prove, in plain words. Absent for a fix verified by an earlier version. */
+  luck?: string;
 }
 
 export function commitMessage({ evidence, diagnosis, runs }: Proof): string {
@@ -180,7 +182,7 @@ function row(label: string, { runs, failures, rate }: Tally): string {
 }
 
 export function pullRequestBody(proof: Proof): string {
-  const { evidence, diagnosis, changed, paths, runs, knownFailures } = proof;
+  const { evidence, diagnosis, changed, paths, runs, knownFailures, luck } = proof;
   const all = { runs: evidence.passes + evidence.failures, failures: evidence.failures, rate: evidence.rate };
   const known = knownFailures.map((id) => `- \`${id}\``).join("\n");
   return `A coding agent made this change. A human should review it before merging.
@@ -210,5 +212,5 @@ Files: ${paths.map((path) => `\`${path}\``).join(", ")}
 ## Verification
 
 ${runs} under the settings the test used to fail with: the test passed in every run.
-${known ? `\nThese tests, already known to be flaky on the base commit, failed in some suite runs:\n\n${known}\n` : ""}`;
+${luck ? `\n${luck}\n` : ""}${known ? `\nThese tests, already known to be flaky on the base commit, failed in some suite runs:\n\n${known}\n` : ""}`;
 }

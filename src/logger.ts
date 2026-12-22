@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { within } from "./paths.ts";
+import { relativePaths, within } from "./paths.ts";
 
 export type Log = (step: string, message: string) => void;
 
@@ -30,10 +30,12 @@ const oneLine = (message: string): string =>
     .filter(Boolean)
     .join(" | ");
 
-export function createLogger(file: string): Log {
+/** The log of a night. It is committed as evidence, so no path of this machine goes in. */
+export function createLogger(root: string, night: string): Log {
+  const file = nightLog(root, night);
   mkdirSync(dirname(file), { recursive: true });
   return (step, message) => {
-    const line = `${timestamp(new Date())} [${step}] ${oneLine(message)}\n`;
+    const line = `${timestamp(new Date())} [${step}] ${oneLine(relativePaths(message, root))}\n`;
     appendFileSync(file, line);
     process.stdout.write(line);
   };

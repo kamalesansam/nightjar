@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { openCase, resumeCases } from "./case.ts";
-import { listCases, type Case } from "./casefile.ts";
+import { listCases, soakLine, type Case } from "./casefile.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { hunt, ledgerFile } from "./hunt.ts";
 import { openLedger } from "./ledger.ts";
@@ -27,8 +27,10 @@ const USAGE = `usage: nightjar night --hours H [--config file]
 
 function printCases(cases: Case[]): void {
   if (cases.length === 0) return console.log("No cases.");
-  for (const { status, step, testId, reason } of cases) {
-    console.log(`${status.padEnd(11)}  ${step.padEnd(16)}  ${testId}${reason ? `\n    ${reason}` : ""}`);
+  for (const record of cases) {
+    const { status, step, testId, reason } = record;
+    const more = [reason, soakLine(record)].filter(Boolean).map((line) => `\n    ${line}`);
+    console.log(`${status.padEnd(13)}  ${step.padEnd(16)}  ${testId}${more.join("")}`);
   }
 }
 

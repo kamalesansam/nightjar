@@ -46,6 +46,10 @@ One case is one workflow run:
 
 `collect_evidence`, `diagnose`, `prepare_worktree`, `fix`, `guard`, `review`, `verify`, `commit_push`, `open_pr`, `sonar_check`, `record`.
 
+`verify` runs the test as often as its failure rate asks for. With `p` the rate under the settings it failed with, that is `ceil(ln(0.05) / ln(1 - p))` runs, so that a test still failing at `p` would pass them all less than 1 time in 20 (`verify.maxLuck`). It is never fewer than `verify.testRuns` (40) or more than `verify.maxTestRuns` (600). The pull request says what the runs prove, and says so when the cap left a bigger chance.
+
+After each hunt batch the night also soaks one open fix: it runs the test of the verified case with an open pull request and the fewest soak runs `soak.batchRuns` (20) more times. A failure marks the case `fix-regressed` and stops its soak. At the end of the night each soaked pull request gets one comment with the totals, which `status`, `case list` and the morning report show too. The soak uses no worker session.
+
 A fix that fails the guard rules, the Reviewer, verification or SonarQube gets one more attempt. A second failure ends the case as `needs-human`, with the evidence kept in `state/cases/<id>/`. A SonarQube check that times out (20 minutes) or never appears also ends it that way, and leaves the pull request open. A test that fails every time is broken, not flaky: it is reported and left alone.
 
 ## Why a team could leave it running
@@ -55,8 +59,10 @@ A fix that fails the guard rules, the Reviewer, verification or SonarQube gets o
 | A case opens only with enough evidence: a failure and five passes on one commit, or a 1% to 99% failure rate over 20 runs (both set in the config) | [src/triage.ts](src/triage.ts) |
 | No fix may delete or skip a test, remove assertions from the flaky test, add a retry or raise a timeout past the cap | [src/guard.ts](src/guard.ts) |
 | A second worker reviews every diff, and a review that cannot be read approves nothing | [src/case.ts](src/case.ts) |
-| The test passes 40 runs in a row, then in 5 suite runs no other test may fail unless it was already known to be flaky | [src/verify.ts](src/verify.ts) |
+| The test passes 40 to 600 runs in a row, as its failure rate asks, then in 5 suite runs no other test may fail unless it was already known to be flaky | [src/verify.ts](src/verify.ts) |
 | Only `nightjar/<test>` branches, never a force-push, never a merge | [src/publish.ts](src/publish.ts) |
+| A fix that fails in the soak is marked `fix-regressed` and is not sent to the Fixer again that night | [src/soak.ts](src/soak.ts) |
+| The log and the report print paths relative to the config folder | [src/paths.ts](src/paths.ts) |
 | At most two fix attempts per case and a cap on worker sessions per night | [src/case.ts](src/case.ts), [src/night.ts](src/night.ts) |
 | Workers get no shell, no network tools and none of your environment beyond `PATH` and `USER` | [src/worker.ts](src/worker.ts) |
 | Restarts, failed fixes and timed out checks are in the report, with times | [src/report.ts](src/report.ts) |

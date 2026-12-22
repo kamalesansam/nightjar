@@ -41,7 +41,7 @@ const hours = Number(values.hours ?? (values.real ? "0.5" : "0.006"));
 if (!Number.isFinite(hours) || hours <= 0) throw new Error("pull-the-plug: --hours must be a number above 0");
 const root = dirname(configFile);
 
-const { listCases, caseDir } = await import("../src/casefile.ts");
+const { listCases, caseDir, soakLine } = await import("../src/casefile.ts");
 const { openLedger } = await import("../src/ledger.ts");
 const { ledgerFile } = await import("../src/hunt.ts");
 const { nightLog } = await import("../src/logger.ts");
@@ -120,6 +120,7 @@ Steps not run again:     ${notAgain.join(", ") || "none"}
 Steps run after that:    ${startedAfter.filter((step) => !ranAgain.includes(step)).join(", ") || "none"}
 Ledger:                  ${runsAtKill} runs at the kill, ${runs.length} now, ${unique ? "no run number repeated" : "REPEATED RUN NUMBERS"}
 Case:                    ${ending.status}${ending.pr ? ` ${ending.pr.url}` : ""}${ending.reason ? ` (${ending.reason})` : ""}
+Soak:                    ${soakLine(ending) ?? "not soaked"}
 Restarted night exit:    ${outcome}`);
 
 const resumed = ranAgain.includes(inFlight.step) && ending.status !== "open";

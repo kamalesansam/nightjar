@@ -20,6 +20,8 @@ export interface Evidence {
   passes: number;
   failures: number;
   rate: number;
+  /** The failure rate of the runs under `failingSettings` alone. */
+  failingRate: number;
   byTimeZone: Record<string, Tally>;
   byLoad: Record<string, Tally>;
   /** Null when the runs cannot say: too few of them were in file order. */
@@ -55,7 +57,11 @@ export function collectEvidence(records: RunRecord[], commit: string, testId: st
     timeZone: record.timeZone,
     load: record.load ? "load on" : "load off",
   }));
-  const settings = failed.map(({ record, shuffled }) => ({ timeZone: record.timeZone, load: record.load, shuffled }));
+  const settingOf = ({ record, shuffled }: (typeof seen)[number]): Setting => {
+    return { timeZone: record.timeZone, load: record.load, shuffled };
+  };
+  const failing = new Map(failed.map((entry) => [JSON.stringify(settingOf(entry)), settingOf(entry)]));
+  const underFailing = seen.filter((entry) => failing.has(JSON.stringify(settingOf(entry))));
   return {
     testId,
     file: failed[0]!.test.file,
@@ -64,10 +70,11 @@ export function collectEvidence(records: RunRecord[], commit: string, testId: st
     passes: seen.length - failed.length,
     failures: failed.length,
     rate: failed.length / seen.length,
+    failingRate: failed.length / underFailing.length,
     byTimeZone: tallyBy(outcomes, "timeZone"),
     byLoad: tallyBy(outcomes, "load"),
     onlyWhenShuffled: onlyWhenShuffled(seen),
-    failingSettings: [...new Map(settings.map((setting) => [JSON.stringify(setting), setting])).values()],
+    failingSettings: [...failing.values()],
     lastFailures: failed.slice(-LAST_FAILURES).map(({ record, test, shuffled }) => ({
       run: record.run,
       seed: record.seed,

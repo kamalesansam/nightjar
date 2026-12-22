@@ -11,14 +11,15 @@ import {
   toolStep,
   type AgentWorkflowCheckpoint,
 } from "@future-agi/omega-core";
-import { caseDir, listCases, readCase, slugFor, writeCase, type Case } from "./casefile.ts";
+import { caseDir, listCases, readCase, slugFor, worktreeDir, writeCase, type Case } from "./casefile.ts";
 import type { Config } from "./config.ts";
 import { collectEvidence, type Evidence } from "./evidence.ts";
 import { checkGuard, GUARD_RULES } from "./guard.ts";
 import { checkpointSaver, ledgerFile } from "./hunt.ts";
 import { openLedger } from "./ledger.ts";
-import { createLogger, localDate, nightLog, type Log } from "./logger.ts";
-import { within } from "./paths.ts";
+import { createLogger, localDate, type Log } from "./logger.ts";
+import { percent } from "./luck.ts";
+import { relativePaths, within } from "./paths.ts";
 import {
   commitAndPush,
   commitMessage,
@@ -80,6 +81,8 @@ interface Outcome {
   paths?: string[];
   runs?: string;
   knownFailures?: string[];
+  /** What the runs of the test prove, in plain words. */
+  luck?: string;
 }
 
 interface Pushed {
@@ -139,7 +142,7 @@ function caseTools(context: Context): ToolRegistry {
   });
 
   register("prepare_worktree", async () => {
-    const path = within(config.root, join("state", "worktrees", record.id));
+    const path = worktreeDir(config.root, record.id);
     const worktree = prepareWorktree(config.target, path, `nightjar/${record.id}`);
     const installed = await installDependencies({
       command: config.install,
@@ -205,6 +208,11 @@ function caseTools(context: Context): ToolRegistry {
       reports: join(dir, `verify-${reviewed.attempt}`),
       knownFlaky: new Set(flaky.map((test) => test.id).filter((id) => id !== record.testId)),
     });
+    const { rate, needed, done, chance, capped, summary } = result.verified;
+    context.record = writeCase(config.root, { ...context.record, verification: result.verified });
+    const cap = capped ? `, capped at verify.maxTestRuns (${config.verify.maxTestRuns})` : "";
+    const numbers = `p ${percent(rate)}, runs needed ${needed}, runs done ${done}, chance ${percent(chance)}${cap}`;
+    log("verify", `${numbers}. ${summary}`);
     if (!result.passed) {
       log("verify", `failed: ${result.reason}`);
       return { ...reviewed, passed: false, reason: result.reason };
@@ -212,7 +220,9 @@ function caseTools(context: Context): ToolRegistry {
     const known = result.knownFailures;
     log("verify", `passed: ${result.runs}${known.length > 0 ? `; known flaky tests failed: ${known.join(", ")}` : ""}`);
     context.record = writeCase(config.root, { ...context.record, knownFlakyFailures: known });
-    return { ...reviewed, passed: true, runs: result.runs, knownFailures: known };
+    const stops = `Verification stops at ${config.verify.maxTestRuns} runs (verify.maxTestRuns).`;
+    const luck = capped ? `${summary} ${stops}` : summary;
+    return { ...reviewed, passed: true, runs: result.runs, knownFailures: known, luck };
   };
 
   const attemptsLeft = (): boolean => config.budgets.fixAttempts > 1;
@@ -257,8 +267,11 @@ function caseTools(context: Context): ToolRegistry {
       paths: outcome.paths ?? [],
       runs: outcome.runs ?? "",
       knownFailures: outcome.knownFailures ?? [],
+      luck: outcome.luck,
     };
-    const { sha } = await persist(() => commitAndPush(worktree, proof.paths, commitMessage(proof)));
+    // The workers see absolute paths, and what they write goes to GitHub.
+    const message = relativePaths(commitMessage(proof), config.root);
+    const { sha } = await persist(() => commitAndPush(worktree, proof.paths, message));
     log("commit_push", `${worktree.branch} pushed at ${sha.slice(0, 12)}`);
     return { sha, proof };
   };
@@ -276,7 +289,7 @@ function caseTools(context: Context): ToolRegistry {
     const request = {
       branch: worktree.branch,
       title: `Fix flaky test: ${pushed.proof.evidence.name}`,
-      body: pullRequestBody(pushed.proof),
+      body: relativePaths(pullRequestBody(pushed.proof), config.root),
       bodyFile: join(dir, "pull-request.md"),
     };
     const pr = await persist(() => openPullRequest(config, request));
@@ -403,7 +416,7 @@ function savedCheckpoint(dir: string): AgentWorkflowCheckpoint | undefined {
 }
 
 function logger(config: Config): Log {
-  return createLogger(nightLog(config.root, localDate(new Date())));
+  return createLogger(config.root, localDate(new Date()));
 }
 
 /** Runs the case's workflow from its checkpoint, or from the start when it has none. */
@@ -450,7 +463,7 @@ export async function openCase(config: Config, testId: string, options: CaseOpti
     throw new Error(`"${testId}" ${found} on commit ${commit.slice(0, 12)}; only a flaky test gets a case`);
   }
   // A case of an older commit starts over.
-  if (existing) discardWorktree(config.target, within(config.root, join("state", "worktrees", id)), `nightjar/${id}`);
+  if (existing) discardWorktree(config.target, worktreeDir(config.root, id), `nightjar/${id}`);
   rmSync(caseDir(config.root, id), { recursive: true, force: true });
   const fields = { id, testId, commit, status: "open" as const, step: "collect_evidence", night: options.night };
   const record = writeCase(config.root, fields);

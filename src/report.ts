@@ -3,7 +3,6 @@
  * ledger, the cases, the worker sessions and the log. `writeReport` reads them from disk.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { FileSubagentSessionStore } from "@future-agi/omega-core";
 import { caseDir, listCases, type Case } from "./casefile.ts";
@@ -12,7 +11,7 @@ import { ledgerFile } from "./hunt.ts";
 import { openLedger, type RunRecord } from "./ledger.ts";
 import { nightLog, timestamp } from "./logger.ts";
 import type { NightState } from "./night.ts";
-import { within } from "./paths.ts";
+import { relativePaths, within } from "./paths.ts";
 import { gh, persist } from "./publish.ts";
 import { triage, type TestStats } from "./triage.ts";
 
@@ -36,8 +35,8 @@ export interface ReportRecords {
   sessions: ReportSession[];
   log: string;
   thresholds: Thresholds;
-  /** Local paths that must not be published, each with what to print instead. */
-  hide?: [string, string][];
+  /** The config's folder: paths are printed relative to it. */
+  root?: string;
 }
 
 interface Line {
@@ -52,6 +51,8 @@ interface Night {
   runs: RunRecord[];
   /** The cases the night opened or worked on. */
   cases: ReportCase[];
+  /** The fixes the night soaked, whenever their cases were opened. */
+  soaked: ReportCase[];
   flaky: TestStats[];
   broken: TestStats[];
   unproven: TestStats[];
@@ -110,9 +111,10 @@ function gather(records: ReportRecords): Night {
   const commit = runs.at(-1)?.commit ?? "";
   const { flaky, broken, unproven } = triage(runs, commit, records.thresholds);
   const cases = records.cases.filter((record) => record.status === "open" || during(record.updatedAt));
+  const soaked = records.cases.filter((record) => record.soak && during(record.soak.lastAt));
   const lines = all.filter((line) => line.at <= last);
   const sessions = records.sessions.filter((session) => during(session.startedAt));
-  return { records, lines, runs, cases, flaky, broken, unproven, sessions, ended };
+  return { records, lines, runs, cases, soaked, flaky, broken, unproven, sessions, ended };
 }
 
 /** A Markdown table padded so that it also lines up in a terminal. */
@@ -141,7 +143,12 @@ function failsUnder(test: TestStats | undefined, runs: RunRecord[]): string {
   return test.failures < 3 ? "too few failures to say" : "no single one";
 }
 
-const STATUS = { verified: "fix proposed", "needs-human": "needs a human", open: "unfinished" };
+const STATUS = {
+  verified: "fix proposed",
+  "needs-human": "needs a human",
+  "fix-regressed": "fix did not hold",
+  open: "unfinished",
+};
 
 function flakySection(night: Night): string[] {
   const { records, runs, cases, flaky, lines } = night;
@@ -178,6 +185,9 @@ const SONAR_ENDING: Record<string, string> = {
   "timed-out": "did not finish in time",
   absent: "never appeared",
 };
+
+/** Follows the test id in a soak line that says something went wrong. */
+const SOAK_WRONG = /: (?:no result, not soaked again tonight|the fix did not hold): /;
 
 /** What one log line says went wrong, if it says so. */
 function failure({ step, message }: Line): string | undefined {
@@ -225,6 +235,13 @@ function logFailures({ records, lines }: Night): { at: number; text: string }[] 
   const stopped = new Set<string>();
   for (const line of lines) {
     current = /^case (\S+) (?:started|finished)/.exec(line.message)?.[1] ?? current;
+    // A soak line names its own test: it belongs to no case that happens to have run before it.
+    const wrong = line.step === "soak" ? SOAK_WRONG.exec(line.message) : null;
+    if (wrong) {
+      const soaked = line.message.slice(0, wrong.index);
+      const why = shortReason(line.message.slice(wrong.index + 2));
+      found.push({ at: line.at, text: `\`${soaked}\`. In the soak: ${why}` });
+    }
     const what = failure(line);
     if (what) found.push({ at: line.at, text: current ? `\`${testOf(current)}\`. ${what}` : what });
     const [, id, step, reason] = /^(\S+) stopped at (\S+): (.*)$/.exec(line.step === "case" ? line.message : "") ?? [];
@@ -258,14 +275,19 @@ function wentWrong(night: Night): string[] {
   return items.length > 0 ? items.map((item) => `- ${item}`) : ["Nothing went wrong."];
 }
 
-function needsYou({ cases }: Night): string[] {
+function needsYou({ cases, soaked }: Night): string[] {
+  // A fix of an earlier night that did not hold needs you too.
+  const regressed = soaked.filter((record) => record.status === "fix-regressed" && !cases.includes(record));
   // Pull requests to review come first.
-  const ordered = cases.toSorted((a, b) => Number(b.status === "verified") - Number(a.status === "verified"));
+  const ordered = [...cases, ...regressed].toSorted((a, b) => Number(b.status === "verified") - Number(a.status === "verified"));
   const items = ordered.map(({ id, testId, status, reason, pr, sonar }) => {
     const evidence = `The evidence is in \`state/cases/${id}/\`.`;
     if (status === "verified") {
       const checked = sonar === "passed" ? " SonarQube passed it." : "";
       return `Review ${pr?.url ?? "the fix"} for \`${testId}\`.${checked}`;
+    }
+    if (status === "fix-regressed") {
+      return `Do not merge ${pr?.url} as it is: \`${testId}\` failed again in the soak. ${evidence}`;
     }
     if (status === "open") return `\`${testId}\` is unfinished. Run \`nightjar case resume\`. ${evidence}`;
     const why = reason ? ` ${shortReason(reason).replace(/\.+$/, "")}.` : "";
@@ -292,8 +314,13 @@ function machineTime({ sessions, lines, runs }: Night): string {
     const seconds = /_?verify$/.test(line.step) ? / finished in ([\d.]+)s/.exec(line.message)?.[1] : undefined;
     return sum + Number(seconds ?? 0) * 1000;
   }, 0);
-  const parts = `test runs ${duration(testing)}, workers ${duration(working)}, verification ${duration(verifying)}`;
-  return `${duration(testing + working + verifying)} (${parts})`;
+  const soaking = lines.reduce((sum, line) => {
+    const seconds = line.step === "soak" ? /: ran \d+ times in ([\d.]+)s;/.exec(line.message)?.[1] : undefined;
+    return sum + Number(seconds ?? 0) * 1000;
+  }, 0);
+  const soak = soaking > 0 ? `, soak ${duration(soaking)}` : "";
+  const parts = `test runs ${duration(testing)}, workers ${duration(working)}, verification ${duration(verifying)}${soak}`;
+  return `${duration(testing + working + verifying + soaking)} (${parts})`;
 }
 
 function whileYouSlept(night: Night): string[] {
@@ -311,7 +338,28 @@ function whileYouSlept(night: Night): string[] {
   ];
 }
 
-export function buildReport(records: ReportRecords): string {
+function soakSection({ soaked }: Night): string[] {
+  if (soaked.length === 0) return ["No fix was soaked."];
+  const rows = soaked.map(({ testId, soak, pr }) => [
+    testName(testId),
+    String(soak!.runs),
+    String(soak!.failures),
+    pr?.url ?? "none",
+  ]);
+  return [
+    "We kept testing the fixes in open pull requests. The totals are for all nights.",
+    "",
+    ...table([["Test", "Soak runs", "Soak failures", "Pull request"], ...rows]),
+    "",
+    ...soaked.map(({ testId, soak }) => `- \`${testId}\`: ${soak!.summary}`),
+  ];
+}
+
+export function buildReport(input: ReportRecords): string {
+  // Before anything is shortened, so that no half of a path is left over.
+  const records: ReportRecords = input.root
+    ? (JSON.parse(relativePaths(JSON.stringify(input), input.root)) as ReportRecords)
+    : input;
   const night = gather(records);
   const { state } = records;
   const { runs, ended, broken, lines } = night;
@@ -331,6 +379,7 @@ export function buildReport(records: ReportRecords): string {
     result(night),
     ...section("While you slept", whileYouSlept(night)),
     ...section("Flaky tests", flakySection(night)),
+    ...section("Soak", soakSection(night)),
     ...section("What went wrong", wentWrong(night)),
     ...section("Needs you", needsYou(night)),
     ...section(
@@ -345,7 +394,7 @@ export function buildReport(records: ReportRecords): string {
     ),
     ...section("Sign-off", [signOff]),
   ].join("\n");
-  return `${(records.hide ?? []).reduce((text, [path, shown]) => text.replaceAll(path, shown), report)}\n`;
+  return `${report}\n`;
 }
 
 export const reportFile = (root: string, night: string): string =>
@@ -389,10 +438,7 @@ export async function readRecords(config: Config, state: NightState): Promise<Re
     sessions: await sessionsOf(root),
     log: optional(nightLog(root, state.night)),
     thresholds: config.thresholds,
-    hide: [
-      [root, "."],
-      [homedir(), "~"],
-    ],
+    root,
   };
 }
 

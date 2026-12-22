@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
+import type { RunLimits } from "./luck.ts";
 import { within } from "./paths.ts";
 import { isProgram, useTools } from "./tools.ts";
 import { isBranch, isRepoSlug } from "./values.ts";
@@ -26,7 +27,9 @@ export interface Config {
   thresholds: Thresholds;
   budgets: Budgets;
   sonar: { waitMinutes: number; pollSeconds: number };
-  verify: { testRuns: number; suiteRuns: number };
+  verify: RunLimits & { suiteRuns: number };
+  /** Runs of one soak batch. */
+  soak: { batchRuns: number };
   guard: { maxTimeoutMs: number };
   /** When `nightjar tick` starts a shift, in local time, and for how long. */
   schedule: { at: string; hours: number };
@@ -198,12 +201,22 @@ function parseSchedule(value: unknown): Config["schedule"] {
   return { at, hours };
 }
 
+function parseVerify(value: unknown): Config["verify"] {
+  const raw = object(value ?? {}, "verify");
+  const testRuns = count(raw.testRuns ?? 40, "verify.testRuns");
+  const maxTestRuns = count(raw.maxTestRuns ?? 600, "verify.maxTestRuns");
+  if (maxTestRuns < testRuns) fail("verify.maxTestRuns", "no lower than verify.testRuns");
+  const maxLuck = rate(raw.maxLuck ?? 0.05, "verify.maxLuck");
+  if (maxLuck === 0 || maxLuck === 1) fail("verify.maxLuck", "above 0 and below 1");
+  return { testRuns, maxTestRuns, maxLuck, suiteRuns: count(raw.suiteRuns ?? 5, "verify.suiteRuns") };
+}
+
 export function parseConfig(value: unknown, root: string): Config {
   const raw = object(value, "(root)");
   const target = object(raw.target, "target");
   const settings = object(raw.settings, "settings");
   const sonar = object(raw.sonar ?? {}, "sonar");
-  const verify = object(raw.verify ?? {}, "verify");
+  const soak = object(raw.soak ?? {}, "soak");
   const guard = object(raw.guard ?? {}, "guard");
   const home = within(root, ".");
   // The target may sit beside the config's folder, and no further out.
@@ -236,10 +249,8 @@ export function parseConfig(value: unknown, root: string): Config {
       waitMinutes: positive(sonar.waitMinutes ?? 20, "sonar.waitMinutes"),
       pollSeconds: positive(sonar.pollSeconds ?? 30, "sonar.pollSeconds"),
     },
-    verify: {
-      testRuns: count(verify.testRuns ?? 40, "verify.testRuns"),
-      suiteRuns: count(verify.suiteRuns ?? 5, "verify.suiteRuns"),
-    },
+    verify: parseVerify(raw.verify),
+    soak: { batchRuns: count(soak.batchRuns ?? 20, "soak.batchRuns") },
     guard: { maxTimeoutMs: positive(guard.maxTimeoutMs ?? 10_000, "guard.maxTimeoutMs") },
     schedule: parseSchedule(raw.schedule),
     worker: parseWorker(raw.worker, process.env.NIGHTJAR_WORKER),

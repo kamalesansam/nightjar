@@ -4,15 +4,16 @@ import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { openCase, resumeCases, type CaseOptions } from "./case.ts";
-import { listCases, readCase, slugFor } from "./casefile.ts";
+import { listCases, readCase, slugFor, soakLine, type Case } from "./casefile.ts";
 import type { Config } from "./config.ts";
 import { batchRunner, ledgerFile } from "./hunt.ts";
 import { openLedger, type Ledger } from "./ledger.ts";
 import { lockNight } from "./lock.ts";
-import { createLogger, localDate, nightLog, timestamp, type Log } from "./logger.ts";
+import { createLogger, localDate, timestamp, type Log } from "./logger.ts";
 import { within } from "./paths.ts";
 import { observe, openRegistry, refreshPullRequests, type Registry } from "./registry.ts";
 import { writeReport } from "./report.ts";
+import { postSoakComments, soakBatch } from "./soak.ts";
 import { headCommit, syncTarget } from "./target.ts";
 import { triage, type TestStats } from "./triage.ts";
 
@@ -151,12 +152,14 @@ async function loop(shift: Shift): Promise<void> {
   const { config, state, ledger, log } = shift;
   const deadline = Date.parse(state.deadline);
   const batch = batchRunner({ config, ledger, night: state.night, log, deadline });
+  const soaking = { config, registry: shift.registry, log, deadline, unsoakable: new Set<string>() };
   let empty = 0;
   while (Date.now() < deadline) {
     try {
       await batch(config.batchSize);
       empty = 0;
       await openNextCase(shift);
+      await soakBatch(soaking);
     } catch (error) {
       log("night", `batch failed: ${(error as Error).message}`);
       empty += 1;
@@ -175,7 +178,10 @@ function summary(config: Config, state: NightState) {
   const commit = headCommit(config.target);
   const flaky = triage(openLedger(ledgerFile(config)).read(), commit, config.thresholds).flaky;
   const cases = listCases(config.root).filter(
-    (record) => record.status === "open" || record.updatedAt >= state.startedAt,
+    (record) =>
+      record.status === "open" ||
+      record.updatedAt >= state.startedAt ||
+      (record.soak?.lastAt ?? "") >= state.startedAt,
   );
   return { runs, flaky, cases };
 }
@@ -201,7 +207,7 @@ export async function runNight(config: Config, hours: number): Promise<void> {
 export async function runShift(config: Config, state: NightState, takenFrom?: string): Promise<void> {
   const save = (): void => writeNight(config.root, state);
   save();
-  const log = createLogger(nightLog(config.root, state.night));
+  const log = createLogger(config.root, state.night);
   const release = exitOnSignal(log);
   const beforeSession = (): void => {
     if (state.workerSessions >= config.budgets.workerSessions) {
@@ -228,6 +234,7 @@ export async function runShift(config: Config, state: NightState, takenFrom?: st
       save();
     }
     await loop({ config, state, ledger, registry, log, options, save });
+    await postSoakComments(config, state.night, state.startedAt, log);
     state.finished = true;
     state.endedAt = new Date().toISOString();
     save();
@@ -236,6 +243,12 @@ export async function runShift(config: Config, state: NightState, takenFrom?: st
   } finally {
     release();
   }
+}
+
+function caseLines(record: Case): string[] {
+  const { status, step, testId } = record;
+  const soak = soakLine(record);
+  return [`  ${status.padEnd(13)}  ${step.padEnd(16)}  ${testId}`, ...(soak ? [`      ${soak}`] : [])];
 }
 
 /** The night's progress, for `nightjar status`. */
@@ -250,7 +263,7 @@ export function formatStatus(config: Config, now = new Date()): string {
     `flaky tests found: ${flaky.length}`,
     ...flaky.map((test) => `  ${test.failures}/${test.runs}  ${test.id}`),
     `cases: ${cases.length}`,
-    ...cases.map(({ status, step, testId }) => `  ${status.padEnd(11)}  ${step.padEnd(16)}  ${testId}`),
+    ...cases.flatMap(caseLines),
   ].join("\n");
 }
 
