@@ -1,13 +1,14 @@
 /**
  * Everything a case or a night needs with no model and no network: a small flaky target with a bare
- * `origin`, the stand-in worker and a stand-in `gh` first on PATH.
+ * `origin`, the stand-in worker and a stand-in `gh` that the config's `tools` points at.
  *
- * Import this before anything from `src/`: Nightjar reads PATH once, as its modules load.
+ * Import this before anything that loads Omega, which reads its home from the environment.
  */
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { resolveTool } from "../../src/tools.ts";
 import type { Check, GhState } from "./stand-in-gh.ts";
 import type { Script, Step } from "./stand-in-worker.ts";
 
@@ -16,11 +17,9 @@ const STAND_IN_GH = resolve(import.meta.dirname, "stand-in-gh.ts");
 
 const home = mkdtempSync(join(tmpdir(), "nightjar-home-"));
 process.on("exit", () => rmSync(home, { recursive: true, force: true }));
-const bin = join(home, "bin");
-mkdirSync(bin);
-writeFileSync(join(bin, "gh"), `#!/bin/sh\nexec "${process.execPath}" "${STAND_IN_GH}" "$@"\n`);
-chmodSync(join(bin, "gh"), 0o755);
-process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
+const gh = join(home, "gh");
+writeFileSync(gh, `#!/bin/sh\nexec "${process.execPath}" "${STAND_IN_GH}" "$@"\n`);
+chmodSync(gh, 0o755);
 // Omega encrypts its stores with a key in its home: keep the tests out of the user's, and readable.
 process.env.OMEGA_HOME = join(home, "omega");
 process.env.OMEGA_STORE_ENCRYPTION = "off";
@@ -82,8 +81,8 @@ export function createSandbox(root: string, options: Options = {}) {
   writeFileSync(join(target, "test", "zone.test.js"), TEST_FILE);
   writeFileSync(join(target, ".gitignore"), "node_modules/\n");
   const git = (...args: string[]): string =>
-    execFileSync("git", ["-C", target, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+    execFileSync(resolveTool("git"), args, { cwd: target, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  execFileSync(resolveTool("git"), ["init", "-q", "--bare", "-b", "main", origin]);
   git("init", "-q", "-b", "main");
   git("config", "user.name", "t");
   git("config", "user.email", "t@example.com");
@@ -103,6 +102,7 @@ export function createSandbox(root: string, options: Options = {}) {
   process.env.STAND_IN_GH = ghFile;
 
   const raw = {
+    tools: { gh },
     target: { path: "target", repo: "owner/shop", branch: "main" },
     install: ["node", "-e", "require('fs').mkdirSync('node_modules')"],
     test: {

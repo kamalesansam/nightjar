@@ -4,6 +4,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { resolveTool } from "../../src/tools.ts";
 
 export interface Check {
   name: string;
@@ -52,7 +53,7 @@ if (command === "pr list") {
 } else if (command === "pr view") {
   const pr = state.prs.find((entry) => entry.url === args[2] || String(entry.number) === args[2])!;
   const ref = `refs/heads/${pr.head}`;
-  const headRefOid = execFileSync("git", ["-C", state.origin, "rev-parse", ref], { encoding: "utf8" }).trim();
+  const headRefOid = execFileSync(resolveTool("git"), ["rev-parse", ref], { cwd: state.origin, encoding: "utf8" }).trim();
   output = JSON.stringify({ state: pr.state, mergeCommit: pr.mergeCommit, headRefOid });
 } else if (command === "pr checks") {
   const checks = (state.checks.length > 1 ? state.checks.shift() : state.checks[0]) ?? [];

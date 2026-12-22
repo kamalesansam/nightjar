@@ -1,4 +1,4 @@
-/** Every program Nightjar starts is found here once and started by its absolute path. */
+/** Every program Nightjar starts is found here and started by its absolute path. */
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { within } from "./paths.ts";
@@ -11,7 +11,15 @@ const TOOLS = ["git", "gh", "npm", "tirion", "claude"];
 
 const found = new Map<string, string>();
 
-function isProgram(file: string): boolean {
+/** The paths the config gives. They come before what `PATH` holds. */
+const configured = new Map<string, string>();
+
+export function useTools(tools: Record<string, string>): void {
+  configured.clear();
+  for (const [name, file] of Object.entries(tools)) configured.set(name, file);
+}
+
+export function isProgram(file: string): boolean {
   try {
     accessSync(file, constants.X_OK);
     return statSync(file).isFile();
@@ -23,7 +31,7 @@ function isProgram(file: string): boolean {
 /** The absolute path of a program. A name with a slash is a file, relative to and inside `cwd`. */
 export function resolveTool(name: string, cwd = process.cwd()): string {
   if (name === "node") return process.execPath;
-  const known = found.get(name);
+  const known = configured.get(name) ?? found.get(name);
   if (known) return known;
   const isPath = name.includes("/");
   let candidates: string[];
@@ -44,9 +52,8 @@ export function childPath(): string {
       // Not installed: a command that needs it fails when it runs.
     }
   }
-  return [...new Set([dirname(process.execPath), ...[...found.values()].map((file) => dirname(file)), ...SYSTEM])].join(
-    delimiter,
-  );
+  const folders = [...configured.values(), ...found.values()].map((file) => dirname(file));
+  return [...new Set([dirname(process.execPath), ...folders, ...SYSTEM])].join(delimiter);
 }
 
 /** Nightjar's own environment with the fixed PATH, for the tools it runs itself. */

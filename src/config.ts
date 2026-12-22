@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { within } from "./paths.ts";
+import { isProgram, useTools } from "./tools.ts";
 import { isBranch, isRepoSlug } from "./values.ts";
 
 export interface Thresholds {
@@ -15,6 +16,8 @@ export interface Config {
   /** The folder of the config file; `state/` and `runs/` live under it. */
   root: string;
   target: { path: string; repo: string; branch: string; source: string[]; tests: string[] };
+  /** Programs, by name, that are not to be looked up on `PATH`. */
+  tools: Record<string, string>;
   /** Run in a new worktree that has no `node_modules`. */
   install: string[];
   test: Command & { one: Command };
@@ -110,6 +113,16 @@ function stringMap(value: unknown, key: string): Record<string, string> {
   return Object.fromEntries(entries);
 }
 
+function parseTools(value: unknown): Record<string, string> {
+  const tools = stringMap(value ?? {}, "tools");
+  for (const [name, file] of Object.entries(tools)) {
+    // Node is always the one Nightjar runs on, and a name with a slash is already a file.
+    if (name === "node" || name.includes("/")) fail(`tools.${name}`, "left out: only a program's name, not node");
+    if (!isAbsolute(file) || !isProgram(file)) fail(`tools.${name}`, "the absolute path of an executable file");
+  }
+  return tools;
+}
+
 function parseCommand(value: unknown, key: string, placeholders: string[]): Command {
   const raw = object(value, key);
   const command = argv(raw.command, `${key}.command`);
@@ -189,7 +202,7 @@ export function parseConfig(value: unknown, root: string): Config {
     for (const entry of entries) within(path, entry);
     return entries;
   };
-  return {
+  const config: Config = {
     root: home,
     target: {
       path,
@@ -218,15 +231,20 @@ export function parseConfig(value: unknown, root: string): Config {
     },
     guard: { maxTimeoutMs: positive(guard.maxTimeoutMs ?? 10_000, "guard.maxTimeoutMs") },
     worker: parseWorker(raw.worker, process.env.NIGHTJAR_WORKER),
+    tools: parseTools(raw.tools),
   };
+  useTools(config.tools);
+  return config;
 }
 
 /** The config file must be inside the folder Nightjar is run in. */
+export const configPath = (file: string): string => within(process.cwd(), resolve(file));
+
 export function loadConfig(file: string): Config {
   let path = resolve(file);
   let json: unknown;
   try {
-    path = within(process.cwd(), path);
+    path = configPath(path);
     json = JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
     throw new Error(`config: cannot read ${path}: ${(error as Error).message}`);

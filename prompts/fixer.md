@@ -11,10 +11,9 @@ Rules. A diff that breaks one of them is rejected:
 - Do not raise a timeout to hide the problem.
 - Change files only in the source and test folders named in `folders`.
 - Do not commit, and do not change other branches.
-- Write only inside this worktree, with no network access. A command that needs approval ends your run.
+- Do not run commands: you have no shell. Nightjar runs the tests after you.
+- Write only inside this worktree. Asking to write anywhere else ends your run.
 - Fix only the flaky test in `evidence`. Other tests of this repository may be flaky too, and each gets its own case. If `previousFailure` names a different test, leave that test and its code alone, and say so in `changed`.
-
-Give your answer once, after all your checks have finished.
 
 The fixed test must pass many times in a row under the settings it used to fail with, and the whole suite must pass too.
 

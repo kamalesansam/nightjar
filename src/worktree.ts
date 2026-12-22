@@ -15,7 +15,8 @@ export interface Worktree {
 }
 
 export function git(path: string, ...args: string[]): string {
-  return execFileSync(resolveTool("git"), ["-C", path, ...args], {
+  return execFileSync(resolveTool("git"), args, {
+    cwd: path,
     encoding: "utf8",
     env: toolEnv(),
     stdio: ["ignore", "pipe", "pipe"],

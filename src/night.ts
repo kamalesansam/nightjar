@@ -8,6 +8,7 @@ import { listCases, readCase, slugFor, type Case } from "./casefile.ts";
 import type { Config } from "./config.ts";
 import { batchRunner, ledgerFile } from "./hunt.ts";
 import { openLedger, type Ledger } from "./ledger.ts";
+import { lockNight } from "./lock.ts";
 import { createLogger, localDate, nightLog, timestamp, type Log } from "./logger.ts";
 import { within } from "./paths.ts";
 import { observe, openRegistry, refreshPullRequests, type Registry } from "./registry.ts";
@@ -25,6 +26,8 @@ export interface NightState {
   regressions: string[];
   /** Cases that stopped on an error, and why. */
   errors: string[];
+  /** Tests the log has already said get no new case tonight. */
+  passedOver: string[];
 }
 
 const stateFile = (root: string): string => within(root, join("state", "night.json"));
@@ -49,7 +52,7 @@ function writeNight(root: string, state: NightState): void {
 function startNight(root: string, hours: number, now: Date): NightState {
   const saved = readNight(root);
   if (saved && !saved.finished && Date.parse(saved.deadline) > now.getTime()) {
-    return { ...saved, restarts: [...saved.restarts, now.toISOString()] };
+    return { ...saved, passedOver: saved.passedOver ?? [], restarts: [...saved.restarts, now.toISOString()] };
   }
   return {
     night: localDate(now),
@@ -60,6 +63,7 @@ function startNight(root: string, hours: number, now: Date): NightState {
     restarts: [],
     regressions: [],
     errors: [],
+    passedOver: [],
   };
 }
 
@@ -119,12 +123,15 @@ async function openNextCase(shift: Shift): Promise<void> {
   const [best] = await candidates(shift);
   if (!best) return;
   const left = Date.parse(state.deadline) - Date.now();
-  if (left < config.budgets.reserveMinutes * 60_000) {
-    log("night", `less than ${config.budgets.reserveMinutes} minutes left, no new case for ${best.id}`);
-    return;
-  }
-  if (config.budgets.workerSessions - state.workerSessions < SESSIONS_PER_CASE) {
-    log("night", `worker session budget used up, no new case for ${best.id}`);
+  let why: string | undefined;
+  if (left < config.budgets.reserveMinutes * 60_000) why = `less than ${config.budgets.reserveMinutes} minutes left`;
+  else if (config.budgets.workerSessions - state.workerSessions < SESSIONS_PER_CASE) why = "worker session budget used up";
+  if (why) {
+    // Asked again after every batch, said once.
+    if (state.passedOver.includes(best.id)) return;
+    log("night", `${why}, no new case for ${best.id}`);
+    state.passedOver.push(best.id);
+    save();
     return;
   }
   try {
@@ -213,7 +220,20 @@ export function writeReport(config: Config, state: NightState): string {
   return file;
 }
 
+/** Refuses to start while another night is alive in this folder. */
 export async function runNight(config: Config, hours: number): Promise<void> {
+  const lock = lockNight(config.root);
+  // A signal ends the process without returning here.
+  process.on("exit", lock.release);
+  try {
+    await runShift(config, hours, lock.takenFrom);
+  } finally {
+    process.off("exit", lock.release);
+    lock.release();
+  }
+}
+
+async function runShift(config: Config, hours: number, takenFrom?: string): Promise<void> {
   const state = startNight(config.root, hours, new Date());
   const save = (): void => writeNight(config.root, state);
   save();
@@ -230,6 +250,7 @@ export async function runNight(config: Config, hours: number): Promise<void> {
   const registry = openRegistry(config.root);
   const ledger = openLedger(ledgerFile(config));
   try {
+    if (takenFrom) log("night", `took over the lock of a night that is no longer running: ${takenFrom}`);
     const restarted = state.restarts.length > 0 ? `restarted, ${state.restarts.length} so far` : "started";
     log("night", `${restarted}; ends ${timestamp(new Date(state.deadline))}; next run ${ledger.nextRun()}`);
     syncTarget(config.target);

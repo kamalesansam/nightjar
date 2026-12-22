@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { loadConfig, parseConfig } from "../src/config.ts";
+import { childPath, resolveTool } from "../src/tools.ts";
 import { rawConfig, tempDir } from "./helpers.ts";
 
 test("loads the shipped config and resolves the target beside the repository", () => {
@@ -46,6 +47,26 @@ test("defaults the case settings and lets NIGHTJAR_WORKER replace the worker", (
   assert.deepEqual(parseConfig(rawConfig(), "/root").worker.command, ["node", "x.ts"]);
   process.env.NIGHTJAR_WORKER = "node x.ts";
   assert.throws(() => parseConfig(rawConfig(), "/root"), /"NIGHTJAR_WORKER" must be a JSON array/);
+});
+
+test("takes a tool's path from the config, when it is an executable file", (t) => {
+  const dir = tempDir(t);
+  const program = join(dir, "gh");
+  writeFileSync(program, "#!/bin/sh\n", { mode: 0o755 });
+  const plain = join(dir, "notes");
+  writeFileSync(plain, "", { mode: 0o644 });
+  const parse = (tools: unknown) => parseConfig({ ...rawConfig(), tools }, "/root");
+
+  parse({ gh: program });
+  assert.equal(resolveTool("gh"), program);
+  assert.ok(childPath().split(":").includes(dir));
+  for (const bad of ["gh", "./gh", plain, dir, join(dir, "none")]) {
+    assert.throws(() => parse({ gh: bad }), /"tools.gh" must be the absolute path of an executable file/, bad);
+  }
+  assert.throws(() => parse({ node: program }), /"tools.node" must be left out/);
+  // A config without the map goes back to what PATH holds.
+  parseConfig(rawConfig(), "/root");
+  assert.ok(!childPath().split(":").includes(dir));
 });
 
 test("says which file cannot be read", (t) => {

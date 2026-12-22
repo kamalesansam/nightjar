@@ -1,7 +1,7 @@
 import { createSandbox, GOOD, sonar, STAND_IN, TEST_FILE, TEST_ID, type Options } from "./fixtures/sandbox.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
@@ -69,7 +69,13 @@ test("takes a case to verified and leaves the target alone", async (t) => {
   assert.match(reviewer.task.diff, /-America\/Los_Angeles\n\+nowhere/);
   assert.ok(reviewer.task.guardRules.length > 0);
   assert.match(fixer.args.join(" "), /--access workspace --prompt-permission-mode fail-on-ask/);
-  assert.ok(fixer.args.includes(worktree) && !fixer.args.includes("--output-schema"));
+  assert.equal(realpathSync(fixer.args[fixer.args.indexOf("-C") + 1]), realpathSync(worktree));
+  assert.ok(!fixer.args.includes("--output-schema"));
+  for (const { args } of [detective, fixer, reviewer]) {
+    const denied = args.filter((_: string, at: number) => args[at - 1] === "--deny-tool");
+    assert.ok(["shell", "monitor", "webfetch", "mcp*", "delegate*"].every((tool) => denied.includes(tool)));
+    assert.ok(!["read_slice", "grep", "apply_patch", "write_file"].some((tool) => denied.includes(tool)));
+  }
   assert.deepEqual([record.sonar, record.pr?.number], ["passed", 1]);
   const [pr] = gh().prs;
   assert.deepEqual([gh().prs.length, pr!.head, pr!.base], [1, `nightjar/${id}`, "main"]);
@@ -115,6 +121,18 @@ test("ends needs-human after a second failure, from verify or from the worker", 
   assert.equal(record.status, "needs-human");
   assert.match(record.reason!, /answer is unusable/);
   assert.match(calls()[3].task.previousFailure, /test run 1 of 3 \(America\/Los_Angeles.*wrong zone/);
+});
+
+test("says in plain words that a worker was cancelled for asking permission", async (t) => {
+  const asks: Step = { asks: true };
+  const { config } = fixture(t, [asks, asks]);
+  const output = quiet(t);
+  const record = await openCase(config, TEST_ID);
+  output.mock.restore();
+
+  assert.equal(record.status, "needs-human");
+  assert.match(record.reason!, /^the fixer worker was cancelled: it asked for permission/);
+  assert.doesNotMatch(record.reason!, /non-interactive|tirion:/);
 });
 
 test("counts a Reviewer's rejection like a guard failure", async (t) => {

@@ -24,7 +24,7 @@ const CLI = resolve(import.meta.dirname, "../src/cli.ts");
 
 /** The stand-in worker hangs in its first fix, until it is killed. */
 async function standInTarget(): Promise<{ configFile: string; inFix: () => boolean }> {
-  // First, so that the stand-in `gh` is on PATH before any module of Nightjar reads it.
+  // First, so that Omega's home is the throwaway one before Omega loads.
   const { createSandbox, GOOD } = await import("../test/fixtures/sandbox.ts");
   const root = mkdtempSync(join(tmpdir(), "nightjar-plug-"));
   process.on("exit", () => rmSync(root, { recursive: true, force: true }));
@@ -34,11 +34,13 @@ async function standInTarget(): Promise<{ configFile: string; inFix: () => boole
 }
 
 const stand = values.real ? undefined : await standInTarget();
-const configFile = stand?.configFile ?? resolve(values.config);
-const hours = values.hours ?? (values.real ? "0.5" : "0.006");
+const { configPath, loadConfig } = await import("../src/config.ts");
+// The same check the CLI makes, before the path is used for anything.
+const configFile = stand?.configFile ?? configPath(values.config);
+const hours = Number(values.hours ?? (values.real ? "0.5" : "0.006"));
+if (!Number.isFinite(hours) || hours <= 0) throw new Error("pull-the-plug: --hours must be a number above 0");
 const root = dirname(configFile);
 
-const { loadConfig } = await import("../src/config.ts");
 const { listCases, caseDir } = await import("../src/casefile.ts");
 const { openLedger } = await import("../src/ledger.ts");
 const { ledgerFile } = await import("../src/hunt.ts");
@@ -48,7 +50,7 @@ process.chdir(root);
 const config = loadConfig(configFile);
 
 function startNight(): { child: ChildProcess; exit: Promise<number | NodeJS.Signals | null> } {
-  const args = [CLI, "night", "--hours", hours, "--config", configFile];
+  const args = [CLI, "night", "--hours", String(hours), "--config", configFile];
   const child = spawn(process.execPath, args, { cwd: root, stdio: ["ignore", values.real ? "inherit" : "ignore", "inherit"] });
   const exit = new Promise<number | NodeJS.Signals | null>((done) => child.once("exit", (code, signal) => done(signal ?? code)));
   return { child, exit };

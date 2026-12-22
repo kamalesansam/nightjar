@@ -9,6 +9,8 @@ export interface Step {
   /** File contents to write, or null to delete the file. */
   files?: Record<string, string | null>;
   answer?: unknown;
+  /** End as Tirion does when `fail-on-ask` meets a request for permission. */
+  asks?: boolean;
   /** Unless this file exists: write the worker's pid to it and wait to be killed. */
   hangOnce?: string;
 }
@@ -36,7 +38,10 @@ for (const [file, content] of Object.entries(step.files ?? {})) {
   if (content === null) rmSync(join(option("-C"), file));
   else writeFileSync(join(option("-C"), file), content);
 }
-if (step.hangOnce && !existsSync(step.hangOnce)) {
+if (step.asks) {
+  console.error("tirion: cancelled after 8s\nerror: non-interactive prompt requested permission; choose a mode");
+  process.exitCode = 1;
+} else if (step.hangOnce && !existsSync(step.hangOnce)) {
   writeFileSync(step.hangOnce, String(process.pid));
   setInterval(() => {}, 1000);
 } else {

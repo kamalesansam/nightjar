@@ -2,7 +2,7 @@ import { createSandbox, sonar, TEST_ID } from "./fixtures/sandbox.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import { listCases } from "../src/casefile.ts";
@@ -60,7 +60,12 @@ test("opens no case with too little time or too few sessions left, or while a pu
   const { root, config, gh } = fixture(t);
   const output = quiet(t);
   config.budgets.reserveMinutes = 25;
-  await runNight(config, 3 * SECONDS);
+  // Several batches, and one line about the test they all found.
+  await runNight(config, 6 * SECONDS);
+  const state = readNight(root)!;
+  const log = readFileSync(join(root, "runs", state.night, "night-shift.log"), "utf8");
+  assert.ok(log.match(/\[triage\]/g)!.length > 1);
+  assert.equal(log.match(/no new case for/g)!.length, 1);
   config.budgets.reserveMinutes = 0;
   config.budgets.workerSessions = 2;
   await runNight(config, 3 * SECONDS);
@@ -79,6 +84,36 @@ test("opens no case with too little time or too few sessions left, or while a pu
   assert.deepEqual(listCases(root), []);
   assert.deepEqual(gh().prs, []);
   assert.equal((await openRegistry(root).get(TEST_ID))!.firstSeen, "a");
+});
+
+test("refuses a second night while one is alive, and takes over a dead one's lock", async (t) => {
+  const { root, config, configFile } = fixture(t);
+  config.budgets.reserveMinutes = 25;
+  const lockFile = join(root, "state", "night.lock");
+  const args = [CLI, "night", "--hours", String(60 * SECONDS), "--config", configFile];
+  const first = spawn(process.execPath, args, { cwd: root, stdio: "ignore" });
+  const exited = new Promise((done) => first.once("exit", done));
+  t.after(() => first.kill("SIGKILL"));
+  for (let waited = 0; !existsSync(lockFile) || !existsSync(join(root, "state", "night.json")); waited += 50) {
+    assert.ok(waited < 30_000, "timed out waiting");
+    await sleep(50);
+  }
+  assert.equal(JSON.parse(readFileSync(lockFile, "utf8")).pid, first.pid);
+  await assert.rejects(runNight(config, SECONDS), new RegExp(`already running: process ${first.pid}, started `));
+  assert.deepEqual(readNight(root)!.restarts, [], "the refused night changed nothing");
+
+  first.kill("SIGKILL");
+  await exited;
+  assert.ok(existsSync(lockFile));
+  const output = quiet(t);
+  config.budgets.pauseSeconds = 0;
+  writeFileSync(join(root, "state", "night.json"), JSON.stringify({ ...readNight(root), finished: true }));
+  await runNight(config, SECONDS);
+  output.mock.restore();
+
+  const log = readFileSync(join(root, "runs", readNight(root)!.night, "night-shift.log"), "utf8");
+  assert.match(log, new RegExp(`took over the lock .*process ${first.pid},`));
+  assert.ok(!existsSync(lockFile), "a night that ends releases its lock");
 });
 
 test("gives up on a target whose suite reports nothing", async (t) => {
@@ -105,6 +140,7 @@ test("stops on SIGTERM between two steps and carries on the same night", async (
   night.kill("SIGTERM");
   assert.equal(await exited, 143);
   assert.equal(readNight(root)!.finished, false);
+  assert.ok(!existsSync(join(root, "state", "night.lock")), "a night that is told to stop releases its lock");
   const cli = (...more: string[]) =>
     execFileSync(process.execPath, [CLI, ...more, "--config", configFile], { cwd: root, encoding: "utf8" });
   assert.match(cli("status"), /minutes left/);

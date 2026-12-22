@@ -25,6 +25,19 @@ const ACCESS: Record<Role, string[]> = {
   fixer: ["--mode", "build", "--access", "workspace", "--prompt-permission-mode", "fail-on-ask"],
   reviewer: ["--mode", "ask", "--prompt-permission-mode", "auto-approve-ask"],
 };
+/**
+ * Workers get no shell: Nightjar runs every test itself. Denied with it is whatever else runs a
+ * command, starts another agent or reaches the network.
+ */
+const DENIED_TOOLS = [
+  ...["shell", "write_stdin", "monitor", "cargo_*", "env_inspect", "deps_summary"],
+  ...["delegate*", "explore", "session_*"],
+  ...["webfetch", "websearch", "github_read", "tirion_doc_search", "vortex_*", "browser_*", "computer_*", "mcp*"],
+  "publish_pr_review",
+];
+const CONFINEMENT = [...DENIED_TOOLS.flatMap((tool) => ["--deny-tool", tool]), "--no-subagents"];
+/** What Tirion prints when `fail-on-ask` cancels a run. */
+const ASKED = "non-interactive prompt requested permission";
 const PROMPTS = fileURLToPath(new URL("../prompts/", import.meta.url));
 /** The supervisor's limit comes after the worker's own `--timeout`, so the worker stops first. */
 const GRACE_SECONDS = 30;
@@ -99,6 +112,7 @@ export function createWorkers(config: Config, log: Log, beforeSession: () => voi
         "--prompt",
         `${instructions}\nThe answer must satisfy this JSON Schema:\n${schema}`,
         ...ACCESS[job.role],
+        ...CONFINEMENT,
         ...(enforceSchema ? ["--output-schema", `@${schemaFile}`] : []),
         "-o",
         job.answerFile,
@@ -153,6 +167,10 @@ export function createWorkers(config: Config, log: Log, beforeSession: () => voi
         session = await launch(job);
       }
       if (session.status !== "succeeded") {
+        if (session.result?.stderr.includes(ASKED)) {
+          const why = "it asked for permission to do something a worker may not do, and nobody is there to give it";
+          return { ok: false, reason: `the ${job.role} worker was cancelled: ${why}` };
+        }
         const detail = (session.result?.stderr || session.error || "").trim().slice(-500);
         return { ok: false, reason: `the ${job.role} worker ${session.status}: ${detail}` };
       }
