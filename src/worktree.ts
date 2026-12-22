@@ -5,6 +5,7 @@ import { runCommand } from "./command.ts";
 import type { Config } from "./config.ts";
 import type { Change } from "./guard.ts";
 import { cleanEnv } from "./suite.ts";
+import { resolveTool, toolEnv } from "./tools.ts";
 
 export interface Worktree {
   path: string;
@@ -14,8 +15,9 @@ export interface Worktree {
 }
 
 function git(path: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", path, ...args], {
+  return execFileSync(resolveTool("git"), ["-C", path, ...args], {
     encoding: "utf8",
+    env: toolEnv(),
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -42,10 +44,10 @@ export function prepareWorktree(target: Config["target"], path: string, branch: 
     rmSync(path, { recursive: true, force: true });
     git(target.path, "worktree", "prune");
     const exists = succeeds(target.path, "rev-parse", "--verify", `refs/heads/${branch}`);
-    const from = exists ? [path, branch] : ["-b", branch, path, target.branch];
+    const from = exists ? ["--", path, branch] : ["-b", branch, "--", path, target.branch];
     git(target.path, "worktree", "add", "--force", ...from);
   }
-  return { path, branch, base: git(path, "merge-base", target.branch, "HEAD").trim() };
+  return { path, branch, base: git(path, "merge-base", "--", target.branch, "HEAD").trim() };
 }
 
 export interface Install {
@@ -79,7 +81,7 @@ export async function installDependencies(install: Install): Promise<boolean> {
 
 /** Puts the worktree back to its base, keeping installed dependencies, so a fix attempt starts clean. */
 export function resetWorktree({ path, base }: Worktree): void {
-  git(path, "reset", "--quiet", "--hard", base);
+  git(path, "reset", "--quiet", "--hard", base, "--");
   git(path, "clean", "--quiet", "-fd", "-e", "node_modules");
 }
 
@@ -95,7 +97,7 @@ function contentNow(file: string): string | null {
 /** Every file that differs from the base, committed or not. */
 export function readChanges({ path, base }: Worktree): Change[] {
   const list = (...args: string[]): string[] => git(path, ...args).split("\0").filter(Boolean);
-  const tracked = list("diff", "--name-only", "--no-renames", "-z", base);
+  const tracked = list("diff", "--name-only", "--no-renames", "-z", base, "--");
   const untracked = list("ls-files", "--others", "--exclude-standard", "-z").filter(
     (file) => !file.split("/").includes("node_modules"),
   );

@@ -1,8 +1,13 @@
 import { execFileSync } from "node:child_process";
 import type { Config } from "./config.ts";
+import { resolveTool, toolEnv } from "./tools.ts";
 
 function git(path: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", path, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  return execFileSync(resolveTool("git"), ["-C", path, ...args], {
+    encoding: "utf8",
+    env: toolEnv(),
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
 }
 
 export function headCommit(target: Config["target"]): string {

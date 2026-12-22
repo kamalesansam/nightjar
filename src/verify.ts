@@ -2,6 +2,7 @@ import { randomInt } from "node:crypto";
 import { join } from "node:path";
 import type { Config } from "./config.ts";
 import type { Evidence } from "./evidence.ts";
+import { within } from "./paths.ts";
 import { runSuite, type Setting, type SuiteResult } from "./suite.ts";
 
 export interface Verify {
@@ -33,6 +34,8 @@ function problem(result: SuiteResult, testId: string): string | undefined {
 /** The one test, many times, under the settings it failed with; then the whole suite. */
 export async function verifyFix({ config, evidence, worktree, reports }: Verify): Promise<Verification> {
   const settings = evidence.failingSettings;
+  // The file comes from the test's report: it must not lead out of the worktree.
+  within(worktree, evidence.file);
   const one = { file: evidence.file, name: escapePattern(evidence.name) };
   const stages = [
     { label: "test", template: config.test.one, runs: config.verify.testRuns, values: one },

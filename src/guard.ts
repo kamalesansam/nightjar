@@ -22,18 +22,76 @@ export type Rule = "no-change" | "outside-folders" | "deleted-test" | "skip" | "
 
 export type Verdict = { passed: true } | { passed: false; rule: Rule; reason: string };
 
-/** A string, a comment or a regular expression literal, whichever starts first. */
-const LITERALS =
-  /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|(?<=[=(,:!&|?{};]\s*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n])+\/)|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
+/** Where the string that opens at `at` ends, or -1 when it is not closed. Only a template spans lines. */
+function stringEnd(code: string, at: number): number {
+  const quote = code[at];
+  const oneLine = quote !== "`";
+  for (let next = at + 1; next < code.length; next += 1) {
+    if (code[next] === quote) return next + 1;
+    if (code[next] === "\\") next += 1;
+    if (oneLine && code[next] === "\n") return -1;
+  }
+  return -1;
+}
+
+/** Where the regular expression literal that opens at `at` ends, or -1 when this `/` opens none. */
+function regexEnd(code: string, at: number): number {
+  let before = at - 1;
+  while (before >= 0 && /\s/.test(code[before]!)) before -= 1;
+  // After anything else a `/` divides.
+  if (before < 0 || !"=(,:!&|?{};".includes(code[before]!)) return -1;
+  let inClass = false;
+  for (let next = at + 1; next < code.length; next += 1) {
+    const char = code[next];
+    if (char === "/" && !inClass) return next + 1;
+    if (char === "\\") next += 1;
+    else if (char === "[") inClass = true;
+    else if (char === "]") inClass = false;
+    if (code[next] === "\n") return -1;
+  }
+  return -1;
+}
+
+/** The string, comment or regular expression literal that starts at `at`, if one does. */
+function tokenAt(code: string, at: number): { end: number; comment: boolean } | undefined {
+  const char = code[at];
+  let end = -1;
+  if (char === '"' || char === "'" || char === "`") end = stringEnd(code, at);
+  else if (char !== "/") return undefined;
+  else if (code[at + 1] === "/") {
+    const newline = code.indexOf("\n", at);
+    return { end: newline < 0 ? code.length : newline, comment: true };
+  } else if (code[at + 1] === "*") {
+    const close = code.indexOf("*/", at + 2);
+    return close < 0 ? undefined : { end: close + 2, comment: true };
+  } else end = regexEnd(code, at);
+  return end < 0 ? undefined : { end, comment: false };
+}
+
+/** Replaces each literal and comment, reading the code once from its start. */
+function replaceTokens(code: string, replace: (text: string, comment: boolean) => string): string {
+  let result = "";
+  let copied = 0;
+  for (let at = 0; at < code.length; ) {
+    const token = tokenAt(code, at);
+    if (!token) {
+      at += 1;
+      continue;
+    }
+    result += code.slice(copied, at) + replace(code.slice(at, token.end), token.comment);
+    at = copied = token.end;
+  }
+  return result + code.slice(copied);
+}
 
 /** The code with its comments removed, so that a commented-out line counts as gone. */
 export function stripComments(code: string): string {
-  return code.replace(LITERALS, (_, literal: string | undefined) => literal ?? "");
+  return replaceTokens(code, (text, comment) => (comment ? "" : text));
 }
 
 /** The code with comments and literals emptied, so that words in a test's title are not read as calls. */
 function stripStrings(code: string): string {
-  return code.replace(LITERALS, (_, literal: string | undefined) => (literal ? '""' : ""));
+  return replaceTokens(code, (_, comment) => (comment ? "" : '""'));
 }
 
 /** `it("name"`, also with modifiers and a table: `test.each(rows)("name"`. */
@@ -47,8 +105,14 @@ const TIMEOUT_OPTION = new RegExp(String.raw`\b\w*timeout\w*\s*[:=(]\s*(${NUMBER
 /** `it(name, body, 10000)`: the number that closes a call after its function. */
 const TIMEOUT_ARGUMENT = new RegExp(String.raw`\}\s*,\s*(${NUMBER})\s*,?\s*\)`, "g");
 
+function withoutTrailingSlashes(folder: string): string {
+  let end = folder.length;
+  while (folder[end - 1] === "/") end -= 1;
+  return folder.slice(0, end);
+}
+
 const inFolders = (path: string, folders: string[]): boolean =>
-  folders.some((folder) => path.startsWith(`${folder.replace(/\/+$/, "")}/`));
+  folders.some((folder) => path.startsWith(`${withoutTrailingSlashes(folder)}/`));
 
 const matches = (code: string, pattern: RegExp): number => code.match(pattern)?.length ?? 0;
 
@@ -70,7 +134,7 @@ function testBlock(code: string, name: string): string {
   const found = [...clean.matchAll(TEST_CALL)].find((call) => call[2]!.replaceAll(/\\(.)/g, "$1") === title);
   if (!found) return clean;
   // Blank the literals, keeping their length, so that brackets inside them do not count.
-  const rest = clean.slice(found.index).replace(LITERALS, (literal) => " ".repeat(literal.length));
+  const rest = replaceTokens(clean.slice(found.index), (literal) => " ".repeat(literal.length));
   let depth = 0;
   let opened = false;
   for (let at = 0; at < rest.length; at += 1) {

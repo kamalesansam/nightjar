@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { within } from "./paths.ts";
 
 export type Log = (step: string, message: string) => void;
 
@@ -18,10 +19,21 @@ export function timestamp(date: Date): string {
   return `${localDate(date)}T${time}.${pad(date.getMilliseconds(), 3)}${sign}${zone}`;
 }
 
+export const nightLog = (root: string, night: string): string =>
+  within(root, join("runs", night, "night-shift.log"));
+
+/** A message of several lines as one, its blank lines dropped. */
+const oneLine = (message: string): string =>
+  message
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(" | ");
+
 export function createLogger(file: string): Log {
   mkdirSync(dirname(file), { recursive: true });
   return (step, message) => {
-    const line = `${timestamp(new Date())} [${step}] ${message.replaceAll(/\s*\n\s*/g, " | ")}\n`;
+    const line = `${timestamp(new Date())} [${step}] ${oneLine(message)}\n`;
     appendFileSync(file, line);
     process.stdout.write(line);
   };

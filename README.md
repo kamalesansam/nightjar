@@ -18,6 +18,8 @@ Under construction during the event. The design is in [docs/design.md](docs/desi
 - `nightjar case list`: every case with its status and current step.
 - `nightjar case resume`: resume every unfinished case.
 
+The config file must be inside the folder you run `nightjar` from, and the target must be inside the config folder's parent. Commands are found on your `PATH` at start-up. Child processes get a shorter `PATH`: the folders of those tools and the system folders.
+
 The environment variable `NIGHTJAR_WORKER`, a JSON array, replaces the worker command of the config. The tests use it, or the config, to run a stand-in that calls no model.
 
 ## Tools used

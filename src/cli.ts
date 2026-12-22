@@ -7,6 +7,7 @@ import { hunt, ledgerFile } from "./hunt.ts";
 import { openLedger } from "./ledger.ts";
 import { formatTriage } from "./table.ts";
 import { headCommit } from "./target.ts";
+import { childPath } from "./tools.ts";
 import { triage } from "./triage.ts";
 
 const USAGE = `usage: nightjar hunt --runs N [--config file]
@@ -36,6 +37,8 @@ function printTriage(config: Config): void {
 }
 
 async function main(argv: string[]): Promise<void> {
+  // Finds the tools at start-up, before any work.
+  childPath();
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,

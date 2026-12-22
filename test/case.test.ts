@@ -175,6 +175,7 @@ test("stops at a failed diagnosis, resumes it, and lists the case on the command
   assert.deepEqual(calls().map((call) => call.role), ["detective", "detective", "detective", "fixer"]);
   const nightjar = (...args: string[]) =>
     execFileSync(process.execPath, [CLI, ...args, "--config", join(root, "nightjar.config.json")], {
+      cwd: root,
       encoding: "utf8",
       stdio: "pipe",
     });
@@ -221,7 +222,7 @@ test("resumes a case killed during fix without diagnosing again", async (t) => {
   const { root, config, calls, git } = fixture(t, [{ ...GOOD, hangOnce: join(tempDir(t), marker) }]);
   const pidFile = JSON.parse(readFileSync(join(root, "script.json"), "utf8")).fixer[0].hangOnce as string;
   const args = [CLI, "case", "open", TEST_ID, "--config", join(root, "nightjar.config.json")];
-  const nightjar = spawn(process.execPath, args, { stdio: "ignore" });
+  const nightjar = spawn(process.execPath, args, { cwd: root, stdio: "ignore" });
   const exited = new Promise((done) => nightjar.once("exit", done));
   await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8") !== "");
   nightjar.kill("SIGKILL");
@@ -259,7 +260,7 @@ test("stops the worker when Nightjar is told to stop", async (t) => {
   const pidFile = join(tempDir(t), "hung.pid");
   const { root } = fixture(t, [{ ...GOOD, hangOnce: pidFile }]);
   const args = [CLI, "case", "open", TEST_ID, "--config", join(root, "nightjar.config.json")];
-  const nightjar = spawn(process.execPath, args, { stdio: "ignore" });
+  const nightjar = spawn(process.execPath, args, { cwd: root, stdio: "ignore" });
   const exited = new Promise((done) => nightjar.once("exit", done));
   await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8") !== "");
   nightjar.kill("SIGTERM");

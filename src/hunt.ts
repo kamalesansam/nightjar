@@ -13,7 +13,8 @@ import {
 } from "@future-agi/omega-core";
 import type { Config } from "./config.ts";
 import { openLedger, type Ledger } from "./ledger.ts";
-import { createLogger, localDate, type Log } from "./logger.ts";
+import { createLogger, localDate, nightLog, type Log } from "./logger.ts";
+import { within } from "./paths.ts";
 import { runOnce } from "./runner.ts";
 import { syncTarget } from "./target.ts";
 import { triage } from "./triage.ts";
@@ -25,7 +26,7 @@ interface Night {
   log: Log;
 }
 
-export const ledgerFile = (config: Config): string => join(config.root, "state", "ledger.jsonl");
+export const ledgerFile = (config: Config): string => within(config.root, join("state", "ledger.jsonl"));
 
 async function runBatch({ config, ledger, night, log }: Night, commit: string, runs: number) {
   let withResults = 0;
@@ -110,11 +111,11 @@ export function checkpointSaver(dir: string): AgentWorkflowStreamEventHandler {
 /** Runs the suite `runs` times, one workflow run per batch, until done or out of time. */
 export async function hunt(config: Config, runs: number): Promise<void> {
   const night = localDate(new Date());
-  const log = createLogger(join(config.root, "runs", night, "night-shift.log"));
+  const log = createLogger(nightLog(config.root, night));
   const context = { config, ledger: openLedger(ledgerFile(config)), night, log };
   const runner = new AgentWorkflowRunner({
     runtime: new OmegaRuntime({ tools: huntTools(context) }),
-    onEvent: checkpointSaver(join(config.root, "state", "hunt")),
+    onEvent: checkpointSaver(within(config.root, join("state", "hunt"))),
   });
   const deadline = Date.now() + config.budgets.huntMinutes * 60_000;
   log("hunt", `starting ${runs} runs of ${config.target.repo}`);

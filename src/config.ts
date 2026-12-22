@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { within } from "./paths.ts";
+import { isBranch, isRepoSlug } from "./values.ts";
 
 export interface Thresholds {
   minFailures: number;
@@ -63,7 +65,18 @@ function list<T>(item: Check<T>): Check<T[]> {
 }
 
 const slug: Check<string> = (value, key) =>
-  /^[\w.-]+\/[\w.-]+$/.test(text(value, key)) ? (value as string) : fail(key, 'a GitHub slug like "owner/name"');
+  isRepoSlug(text(value, key)) ? (value as string) : fail(key, 'a GitHub slug like "owner/name"');
+
+const branch: Check<string> = (value, key) =>
+  isBranch(text(value, key)) ? (value as string) : fail(key, "a plain branch name");
+
+/** A program and its arguments. They are spawned without a shell. */
+const argv: Check<string[]> = (value, key) => {
+  const parts = list(text)(value, key);
+  if (parts[0]!.startsWith("-")) fail(`${key}[0]`, "a program, not an option");
+  if (parts.some((part) => part.includes("\0"))) fail(key, "free of NUL characters");
+  return parts;
+};
 
 const timeZone: Check<string> = (value, key) => {
   const zone = text(value, key);
@@ -82,7 +95,7 @@ function stringMap(value: unknown, key: string): Record<string, string> {
 
 function parseCommand(value: unknown, key: string, placeholders: string[]): Command {
   const raw = object(value, key);
-  const command = list(text)(raw.command, `${key}.command`);
+  const command = argv(raw.command, `${key}.command`);
   const env = stringMap(raw.env ?? {}, `${key}.env`);
   const template = [...command, ...Object.values(env)].join("\n");
   for (const placeholder of placeholders) {
@@ -111,7 +124,7 @@ function parseWorker(value: unknown, override: string | undefined): Config["work
     }
   }
   return {
-    command: list(text)(command, override ? "NIGHTJAR_WORKER" : "worker.command"),
+    command: argv(command, override ? "NIGHTJAR_WORKER" : "worker.command"),
     timeoutSeconds: positive(raw.timeoutSeconds ?? 900, "worker.timeoutSeconds"),
   };
 }
@@ -136,16 +149,24 @@ export function parseConfig(value: unknown, root: string): Config {
   const budgets = object(raw.budgets, "budgets");
   const verify = object(raw.verify ?? {}, "verify");
   const guard = object(raw.guard ?? {}, "guard");
+  const home = within(root, ".");
+  // The target may sit beside the config's folder, and no further out.
+  const path = within(dirname(home), resolve(home, text(target.path, "target.path")));
+  const folders: Check<string[]> = (value, key) => {
+    const entries = list(text)(value, key);
+    for (const entry of entries) within(path, entry);
+    return entries;
+  };
   return {
-    root,
+    root: home,
     target: {
-      path: resolve(root, text(target.path, "target.path")),
+      path,
       repo: slug(target.repo, "target.repo"),
-      branch: text(target.branch, "target.branch"),
-      source: list(text)(target.source ?? ["src"], "target.source"),
-      tests: list(text)(target.tests ?? ["test"], "target.tests"),
+      branch: branch(target.branch, "target.branch"),
+      source: folders(target.source ?? ["src"], "target.source"),
+      tests: folders(target.tests ?? ["test"], "target.tests"),
     },
-    install: list(text)(raw.install ?? ["npm", "ci"], "install"),
+    install: argv(raw.install ?? ["npm", "ci"], "install"),
     test: parseTest(raw.test),
     settings: {
       timeZones: list(timeZone)(settings.timeZones, "settings.timeZones"),
@@ -167,10 +188,12 @@ export function parseConfig(value: unknown, root: string): Config {
   };
 }
 
+/** The config file must be inside the folder Nightjar is run in. */
 export function loadConfig(file: string): Config {
-  const path = resolve(file);
+  let path = resolve(file);
   let json: unknown;
   try {
+    path = within(process.cwd(), path);
     json = JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
     throw new Error(`config: cannot read ${path}: ${(error as Error).message}`);

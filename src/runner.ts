@@ -2,6 +2,7 @@ import { randomInt } from "node:crypto";
 import { join } from "node:path";
 import type { Config } from "./config.ts";
 import type { Ledger, RunRecord } from "./ledger.ts";
+import { within } from "./paths.ts";
 import { runSuite, type Setting } from "./suite.ts";
 
 /** Run numbers walk every combination: zone changes each run, then load, then shuffle. */
@@ -27,7 +28,7 @@ export async function runOnce({ config, ledger, night, commit }: RunOnce): Promi
   const run = ledger.nextRun();
   const setting = settingFor(config.settings, run);
   const seed = randomInt(1, 2 ** 31);
-  const reports = join(config.root, "state", "reports");
+  const reports = within(config.root, join("state", "reports"));
   const startedAt = new Date();
   const { exitCode, timedOut, tests, reportError } = await runSuite({
     template: config.test,

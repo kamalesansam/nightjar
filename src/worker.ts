@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   FileSubagentSessionStore,
@@ -11,13 +11,13 @@ import {
 import { parseAnswer, type Schema } from "./answer.ts";
 import type { Config } from "./config.ts";
 import type { Log } from "./logger.ts";
+import { within } from "./paths.ts";
+import { childPath, resolveTool, toolEnv } from "./tools.ts";
 
 export type Role = "detective" | "fixer";
 
 const MODES: Record<Role, string> = { detective: "ask", fixer: "build" };
 const PROMPTS = fileURLToPath(new URL("../prompts/", import.meta.url));
-/** What a worker must find on its PATH. `claude` is there for Tirion's Claude Code provider. */
-const PROGRAMS = ["tirion", "node", "git", "gh", "claude"];
 /** The supervisor's limit comes after the worker's own `--timeout`, so the worker stops first. */
 const GRACE_SECONDS = 30;
 
@@ -48,7 +48,11 @@ function stopOrphans(answerFile: string): void {
   let found: string;
   try {
     const pattern = answerFile.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    found = execFileSync("pgrep", ["-f", pattern], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    found = execFileSync(resolveTool("pgrep"), ["-f", "--", pattern], {
+      encoding: "utf8",
+      env: toolEnv(),
+      stdio: ["ignore", "pipe", "ignore"],
+    });
   } catch {
     return; // pgrep exits 1 when nothing matches.
   }
@@ -62,18 +66,11 @@ function stopOrphans(answerFile: string): void {
   }
 }
 
-/** The first folder of the parent's PATH that holds each program, and the system folders. */
-export function workerPath(path = process.env.PATH ?? ""): string {
-  const folders = path.split(delimiter).filter(Boolean);
-  const found = PROGRAMS.flatMap((program) => folders.find((folder) => existsSync(join(folder, program))) ?? []);
-  return [...new Set([dirname(process.execPath), ...found, "/usr/bin", "/bin"])].join(delimiter);
-}
-
 export function createWorkers(config: Config, log: Log): Workers {
   const supervisor = new SubagentSupervisor({
     // The same id in every process: a supervisor only sweeps the sessions filed under its own.
     supervisorId: `nightjar:${config.root}`,
-    store: new FileSubagentSessionStore(join(config.root, "state", "subagent-sessions.json")),
+    store: new FileSubagentSessionStore(within(config.root, join("state", "subagent-sessions.json"))),
   });
   const { command, timeoutSeconds } = config.worker;
   let enforceSchema = true;
@@ -85,7 +82,7 @@ export function createWorkers(config: Config, log: Log): Workers {
     const profile = createShellSubagentProfile({
       id: `nightjar-${job.role}`,
       name: `Nightjar ${job.role}`,
-      command: command[0]!,
+      command: resolveTool(command[0]!, job.cwd),
       args: [
         ...command.slice(1),
         "-C",
@@ -103,7 +100,7 @@ export function createWorkers(config: Config, log: Log): Workers {
         String(timeoutSeconds),
       ],
       // USER is how a signed-in CLI finds its sign-in in the macOS keychain.
-      env: { PATH: workerPath(), DO_NOT_TRACK: "1", USER: process.env.USER ?? "" },
+      env: { PATH: childPath(), DO_NOT_TRACK: "1", USER: process.env.USER ?? "" },
       timeoutMs: (timeoutSeconds + GRACE_SECONDS) * 1000,
     });
     mkdirSync(dirname(job.answerFile), { recursive: true });

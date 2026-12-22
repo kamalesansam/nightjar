@@ -1,9 +1,10 @@
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
-import { delimiter, dirname } from "node:path";
+import { dirname } from "node:path";
 import { runCommand, type CommandResult } from "./command.ts";
 import type { Command } from "./config.ts";
 import { parseJUnit, type TestRecord } from "./junit.ts";
 import { startLoad } from "./load.ts";
+import { childPath } from "./tools.ts";
 
 export interface Setting {
   timeZone: string;
@@ -25,8 +26,8 @@ export type SuiteResult = CommandResult & { tests: TestRecord[]; reportError?: s
 
 /** The only variables of Nightjar's own environment that a target's commands get. */
 export function cleanEnv(extra: Record<string, string>): Record<string, string> {
-  const { PATH = "", HOME = "", TMPDIR = "/tmp" } = process.env;
-  return { PATH: `${dirname(process.execPath)}${delimiter}${PATH}`, HOME, TMPDIR, ...extra };
+  const { HOME = "", TMPDIR = "/tmp" } = process.env;
+  return { HOME, TMPDIR, ...extra, PATH: childPath() };
 }
 
 export function fill(template: string, values: Record<string, string>): string {

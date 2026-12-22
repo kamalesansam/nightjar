@@ -2,6 +2,13 @@
 
 Read `docs/design.md` and the code from milestones 1 and 2 first. Build milestone 3: finish the case workflow, add the memory of known flaky tests, and tie the hunt and the cases into one unattended night that survives being killed. Plan first, then build.
 
+## Carry-overs from milestone 2
+
+- **`verify` compares with the baseline.** The first real case ended `needs-human` because the whole-suite check failed on other flaky tests. Change the suite check: the case's own test must pass in every run, and any other test that fails must already be marked flaky by the ledger on the base commit. A failure of a test the ledger has never seen fail still fails the check. Record in the case which known flaky tests failed during verification.
+- **Add a Reviewer.** A third Tirion worker, in `--mode ask`, runs after `guard` as its own step, `review`. It reads the diff, the evidence, the diagnosis and the guard rules, and answers in JSON: approve or reject, with reasons. A reject counts like a guard failure. It covers what a text check misses, such as an assertion changed from an exact value to a loose one, or a hand-written retry loop. Keep its instructions in `prompts/reviewer.md`, and give the stand-in worker a Reviewer part.
+- **Output schema.** The Claude plan route does not support `--output-schema`, and every process wastes one failed session finding that out. Add a config switch for it, off by default, and validate the answer in code as now.
+- **Confinement.** Launch the Fixer with `--access workspace` and `-C <worktree>`, so Tirion's own access rules keep its writes inside the worktree. Say in the README what this does and does not confine.
+
 ## Finish the case workflow
 
 Add four tool steps after `verify`. Each must be safe to repeat.

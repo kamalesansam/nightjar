@@ -11,15 +11,17 @@ import {
   toolStep,
   type AgentWorkflowCheckpoint,
 } from "@future-agi/omega-core";
-import { casesDir, listCases, readCase, slugFor, writeCase, type Case } from "./casefile.ts";
+import { caseDir, listCases, readCase, slugFor, writeCase, type Case } from "./casefile.ts";
 import type { Config } from "./config.ts";
 import { collectEvidence, type Evidence } from "./evidence.ts";
 import { checkGuard } from "./guard.ts";
 import { checkpointSaver, ledgerFile } from "./hunt.ts";
 import { openLedger } from "./ledger.ts";
-import { createLogger, localDate, type Log } from "./logger.ts";
+import { createLogger, localDate, nightLog, type Log } from "./logger.ts";
+import { within } from "./paths.ts";
 import { syncTarget } from "./target.ts";
 import { triage } from "./triage.ts";
+import { checkTestId } from "./values.ts";
 import { verifyFix } from "./verify.ts";
 import { createWorkers, type Workers } from "./worker.ts";
 import { installDependencies, prepareWorktree, readChanges, resetWorktree, type Worktree } from "./worktree.ts";
@@ -107,7 +109,7 @@ function caseTools(context: Context): ToolRegistry {
   });
 
   register("prepare_worktree", async () => {
-    const path = join(config.root, "state", "worktrees", record.id);
+    const path = within(config.root, join("state", "worktrees", record.id));
     const worktree = prepareWorktree(config.target, path, `nightjar/${record.id}`);
     const installed = await installDependencies({
       command: config.install,
@@ -212,12 +214,12 @@ function savedCheckpoint(dir: string): AgentWorkflowCheckpoint | undefined {
 }
 
 function logger(config: Config): Log {
-  return createLogger(join(config.root, "runs", localDate(new Date()), "night-shift.log"));
+  return createLogger(nightLog(config.root, localDate(new Date())));
 }
 
 /** Runs the case's workflow from its checkpoint, or from the start when it has none. */
 async function runCase(config: Config, record: Case, log: Log, workers: Workers): Promise<Case> {
-  const dir = join(casesDir(config.root), record.id);
+  const dir = caseDir(config.root, record.id);
   const context = { config, log, workers, record, dir };
   const runner = new AgentWorkflowRunner({
     runtime: new OmegaRuntime({ tools: caseTools(context) }),
@@ -240,6 +242,8 @@ async function runCase(config: Config, record: Case, log: Log, workers: Workers)
 
 /** Opens a case for a flaky test of the target's current commit and runs it to its end. */
 export async function openCase(config: Config, testId: string): Promise<Case> {
+  // The file a test id names is inside the target, or there is no case.
+  within(config.target.path, checkTestId(testId).file);
   const commit = syncTarget(config.target);
   const id = slugFor(testId);
   const log = logger(config);
@@ -257,7 +261,7 @@ export async function openCase(config: Config, testId: string): Promise<Case> {
     throw new Error(`"${testId}" ${found} on commit ${commit.slice(0, 12)}; only a flaky test gets a case`);
   }
   // A case of an older commit starts over.
-  rmSync(join(casesDir(config.root), id), { recursive: true, force: true });
+  rmSync(caseDir(config.root, id), { recursive: true, force: true });
   const record = writeCase(config.root, { id, testId, commit, status: "open", step: "collect_evidence" });
   log("case", `opened ${id} for ${testId}`);
   return runWithWorkers(config, record, log);

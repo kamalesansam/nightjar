@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
+import { resolveTool } from "./tools.ts";
 
 export interface CommandInput {
   command: string[];
@@ -26,7 +27,13 @@ function killGroup(pid: number | undefined): void {
 }
 
 export function runCommand(input: CommandInput): Promise<CommandResult> {
-  const [file = "", ...args] = input.command;
+  const [name = "", ...args] = input.command;
+  let file: string;
+  try {
+    file = resolveTool(name, input.cwd);
+  } catch (error) {
+    return Promise.resolve({ exitCode: null, timedOut: false, error: (error as Error).message });
+  }
   const output = openSync(input.outputFile, "w");
   const child = spawn(file, args, { cwd: input.cwd, env: input.env, detached: true, stdio: ["ignore", output, output] });
   closeSync(output);

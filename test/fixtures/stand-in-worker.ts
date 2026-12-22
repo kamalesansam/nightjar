@@ -25,7 +25,7 @@ const script = JSON.parse(readFileSync(scriptFile, "utf8")) as Script;
 const task = JSON.parse(readFileSync(0, "utf8"));
 const role = option("--mode") === "ask" ? "detective" : "fixer";
 const step = script[role][(task.attempt ?? 1) - 1]!;
-const environment = Object.keys(process.env).sort();
+const environment = Object.keys(process.env).sort((a, b) => a.localeCompare(b));
 appendFileSync(`${scriptFile}.calls`, `${JSON.stringify({ role, task, args, environment })}\n`);
 
 for (const [file, content] of Object.entries(step.files ?? {})) {

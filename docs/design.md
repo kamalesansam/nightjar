@@ -15,6 +15,7 @@ Why this chore fits a night shift: one run cannot show that a test is flaky. Onl
 | Runner | Omega tool step, no model | Reruns the suite, each time with a new seed, time zone and load setting, and writes every test's result to the ledger | Detective |
 | Detective | Tirion worker under Omega's `SubagentSupervisor`, read only | Reads the evidence (pass and fail history, which settings it fails under, failure output, the test's source) and names the cause and a fix plan as JSON | Fixer |
 | Fixer | Tirion worker in a git worktree of the target repository | Makes the smallest change that removes the cause. May change the test or the code under test | Verifier |
+| Reviewer | Tirion worker under Omega's `SubagentSupervisor`, read only | Reads the diff against the evidence and the guard rules, and approves or rejects it with reasons | Verifier, or back to the Fixer once |
 | Verifier | Omega tool steps, no model | Checks the diff against the guard rules, reruns the test and the suite, pushes the branch, opens a pull request and waits for SonarQube's check on it | Reporter, or back to the Fixer once |
 | Reporter | Omega tool step | Writes the morning report | The human |
 
@@ -26,8 +27,8 @@ Omega has no model key in this project. Every step that needs a model is a Tirio
 2. Run the suite in batches. Each run gets the next run number, a seed, a time zone and a load setting from the config. Parse the JUnit XML and append one line to the ledger.
 3. After each batch, triage. A test is flaky when it has passed and failed on the same commit and meets the evidence threshold. A test that always fails is broken, not flaky: Nightjar reports it and leaves it alone.
 4. Open one case at a time for the flaky test with the highest failure rate that has no open case. A case is one Omega workflow run:
-   `collect_evidence` then `diagnose` then `prepare_worktree` then `fix` then `guard` then `verify` then `commit_push` then `open_pr` then `sonar_check` then `record`.
-5. If `guard`, `verify` or `sonar_check` fails, the case goes back to the Fixer once with the reason. A second failure closes the case as "needs a human", with the evidence kept.
+   `collect_evidence` then `diagnose` then `prepare_worktree` then `fix` then `guard` then `review` then `verify` then `commit_push` then `open_pr` then `sonar_check` then `record`.
+5. If `guard`, `review`, `verify` or `sonar_check` fails, the case goes back to the Fixer once with the reason. A second failure closes the case as "needs a human", with the evidence kept.
 6. Keep rerunning until the time budget ends. Rare flakes need many runs, so the hunt does not stop when the first cases close.
 7. Write the morning report and stop.
 
@@ -52,7 +53,8 @@ References in the Omega repository: `examples/cookbook/39-crash-safe-workflow`, 
 
 - **Evidence before action.** A case opens only when a test has at least one failure and at least five passes on the same commit, or a failure rate between 1% and 99% over 20 runs or more. Both numbers are in the config.
 - **Guard rules on every fix.** The Verifier rejects a diff that deletes a test, adds a skip, an only or a todo, removes assertions from the flaky test, adds a retry wrapper, or raises a timeout past the cap in the config.
-- **Proof before a pull request.** The fixed test has to pass 40 runs in a row under the settings it used to fail with, and the whole suite has to pass 5 runs.
+- **A second opinion.** After the guard rules, a Reviewer (a third Tirion worker, read only) reads the diff against the evidence and can reject it. It catches what a text check misses, such as an assertion loosened from an exact value.
+- **Proof before a pull request.** The fixed test has to pass 40 runs in a row under the settings it used to fail with. Then the whole suite runs 5 times, and no test may fail that the ledger had not already marked as flaky on the base commit. (The first version asked for 5 clean suite runs, which no fix can meet while other tests are still flaky. The first real case showed that, on 22 December.)
 - **Small blast radius.** It works only on branches named `nightjar/<test-slug>`, one pull request per test, at most two fix attempts per test per night, and a cap on worker runs per night.
 - **No secrets to leak.** Workers run without the parent's environment.
 - **An honest report.** Restarts, failed fixes and timed-out checks are in the report, with times.
