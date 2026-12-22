@@ -1,6 +1,7 @@
+import type { Thresholds } from "./config.ts";
 import type { RunRecord } from "./ledger.ts";
-import type { Setting } from "./suite.ts";
-import { tallyBy, type Outcome, type Tally } from "./triage.ts";
+import type { Sample } from "./luck.ts";
+import { tallyBy, triage, type Outcome, type Tally } from "./triage.ts";
 
 export interface Failure {
   run: number;
@@ -20,14 +21,10 @@ export interface Evidence {
   passes: number;
   failures: number;
   rate: number;
-  /** The failure rate of the runs under `failingSettings` alone. */
-  failingRate: number;
   byTimeZone: Record<string, Tally>;
   byLoad: Record<string, Tally>;
   /** Null when the runs cannot say: too few of them were in file order. */
   onlyWhenShuffled: boolean | null;
-  /** Each combination of settings a failure was seen under. */
-  failingSettings: Setting[];
   lastFailures: Failure[];
 }
 
@@ -39,6 +36,18 @@ function onlyWhenShuffled(seen: { failed: boolean; shuffled: boolean }[]): boole
   const inOrder = seen.filter((outcome) => !outcome.shuffled);
   if (inOrder.some((outcome) => outcome.failed)) return false;
   return inOrder.length >= MIN_UNSHUFFLED_RUNS ? true : null;
+}
+
+/** What a fix of a test is judged against. */
+export interface Baseline extends Sample {
+  /** The other tests the ledger marks flaky on the commit: they may fail in a run of a fix. */
+  knownFlaky: ReadonlySet<string>;
+}
+
+export function baseline(records: RunRecord[], commit: string, testId: string, thresholds: Thresholds): Baseline {
+  const { passes, failures } = collectEvidence(records, commit, testId);
+  const flaky = triage(records, commit, thresholds).flaky.map((test) => test.id);
+  return { failures, runs: passes + failures, knownFlaky: new Set(flaky.filter((id) => id !== testId)) };
 }
 
 /** What the ledger knows about one test on one commit. */
@@ -57,11 +66,6 @@ export function collectEvidence(records: RunRecord[], commit: string, testId: st
     timeZone: record.timeZone,
     load: record.load ? "load on" : "load off",
   }));
-  const settingOf = ({ record, shuffled }: (typeof seen)[number]): Setting => {
-    return { timeZone: record.timeZone, load: record.load, shuffled };
-  };
-  const failing = new Map(failed.map((entry) => [JSON.stringify(settingOf(entry)), settingOf(entry)]));
-  const underFailing = seen.filter((entry) => failing.has(JSON.stringify(settingOf(entry))));
   return {
     testId,
     file: failed[0]!.test.file,
@@ -70,11 +74,9 @@ export function collectEvidence(records: RunRecord[], commit: string, testId: st
     passes: seen.length - failed.length,
     failures: failed.length,
     rate: failed.length / seen.length,
-    failingRate: failed.length / underFailing.length,
     byTimeZone: tallyBy(outcomes, "timeZone"),
     byLoad: tallyBy(outcomes, "load"),
     onlyWhenShuffled: onlyWhenShuffled(seen),
-    failingSettings: [...failing.values()],
     lastFailures: failed.slice(-LAST_FAILURES).map(({ record, test, shuffled }) => ({
       run: record.run,
       seed: record.seed,

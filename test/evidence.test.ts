@@ -25,10 +25,6 @@ test("collects what the ledger knows about one test on one commit", () => {
   assert.deepEqual(evidence.byLoad["load on"], { runs: 1, failures: 1, rate: 1 });
   assert.equal(evidence.onlyWhenShuffled, true);
   assert.deepEqual(evidence.lastFailures.map((failure) => failure.message), ["boom 5", "boom 7", "boom 9"]);
-  assert.deepEqual(evidence.failingSettings, [
-    { timeZone: "UTC", load: false, shuffled: true },
-    { timeZone: "UTC", load: true, shuffled: true },
-  ]);
 });
 
 test("does not blame shuffling after a failure in file order, or without runs in file order", () => {

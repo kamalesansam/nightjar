@@ -11,6 +11,7 @@ test("loads the shipped config and resolves the target beside the repository", (
   assert.equal(config.target.path, resolve("../nightjar-sample-shop"));
   assert.deepEqual(config.test.command, ["npm", "run", "test:junit"]);
   assert.deepEqual(config.settings.load, [false, true]);
+  assert.deepEqual([config.thresholds.surveyRuns, config.report.issue], [150, true]);
 });
 
 const invalid: [string, (raw: any) => void, RegExp][] = [
@@ -24,9 +25,11 @@ const invalid: [string, (raw: any) => void, RegExp][] = [
   ["a fractional batch", (raw) => (raw.batchSize = 1.5), /"batchSize" must be a whole number/],
   ["a rate above 1", (raw) => (raw.thresholds.maxRate = 99), /"thresholds.maxRate" must be a number from 0 to 1/],
   ["crossed rates", (raw) => (raw.thresholds.minRate = 1), /no higher than thresholds.maxRate/],
-  ["a one-test command without {name}", (raw) => (raw.test.one.command = ["t", "{file}", "{junit}"]), /uses \{name\}/],
-  ["a fractional verify count", (raw) => (raw.verify = { testRuns: 0.5 }), /"verify.testRuns" must be a whole/],
-  ["a cap under the floor", (raw) => (raw.verify = { maxTestRuns: 10 }), /"verify.maxTestRuns" must be no lower/],
+  ["a fractional verify count", (raw) => (raw.verify = { minRuns: 0.5 }), /"verify.minRuns" must be a whole/],
+  ["a cap under the floor", (raw) => (raw.verify = { maxRuns: 10 }), /"verify.maxRuns" must be no lower/],
+  ["an empty survey", (raw) => (raw.thresholds.surveyRuns = 0), /"thresholds.surveyRuns" must be a whole/],
+  ["an issue setting that is not a flag", (raw) => (raw.report = { issue: "yes" }), /"report.issue" must be true/],
+  ["a heartbeat of nothing", (raw) => (raw.heartbeatMinutes = 0), /"heartbeatMinutes" must be a number above 0/],
   ["a certain luck", (raw) => (raw.verify = { maxLuck: 1 }), /"verify.maxLuck" must be above 0 and below 1/],
   ["an empty soak batch", (raw) => (raw.soak = { batchRuns: 0 }), /"soak.batchRuns" must be a whole/],
   ["a schedule without a time", (raw) => (raw.schedule = { at: "11pm" }), /"schedule.at" must be a time/],
@@ -47,7 +50,8 @@ test("defaults the case settings and lets NIGHTJAR_WORKER replace the worker", (
   delete process.env.NIGHTJAR_WORKER;
   const config = parseConfig(rawConfig(), "/root");
   assert.deepEqual(config.install, ["npm", "ci"]);
-  const verify = { testRuns: 40, maxTestRuns: 600, maxLuck: 0.05, suiteRuns: 5 };
+  const verify = { minRuns: 40, maxRuns: 600, maxLuck: 0.05 };
+  assert.deepEqual([config.thresholds.surveyRuns, config.report, config.heartbeatMinutes], [60, { issue: false }, 30]);
   assert.deepEqual([config.verify, config.soak, config.worker.command], [verify, { batchRuns: 20 }, ["tirion"]]);
   process.env.NIGHTJAR_WORKER = '["node","x.ts"]';
   assert.deepEqual(parseConfig(rawConfig(), "/root").worker.command, ["node", "x.ts"]);

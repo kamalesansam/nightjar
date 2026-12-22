@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { timestamp } from "./logger.ts";
 import { within } from "./paths.ts";
 import { resolveTool, toolEnv } from "./tools.ts";
 
@@ -42,7 +43,11 @@ function parseHolder(text: string): Holder | undefined {
   return undefined;
 }
 
-const describe = ({ pid, startedAt }: Holder): string => `process ${pid}, started ${startedAt} UTC`;
+/** `ps` gave the time in UTC and in its own format; the log has one format. */
+function describe({ pid, startedAt }: Holder): string {
+  const at = new Date(`${startedAt} UTC`);
+  return `process ${pid}, started ${Number.isNaN(at.getTime()) ? startedAt : timestamp(at)}`;
+}
 
 function ignore(code: string, step: () => void): boolean {
   try {

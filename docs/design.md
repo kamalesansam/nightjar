@@ -16,7 +16,7 @@ Why this chore fits a night shift: one run cannot show that a test is flaky. Onl
 | Detective | Tirion worker under Omega's `SubagentSupervisor`, read only | Reads the evidence (pass and fail history, which settings it fails under, failure output, the test's source) and names the cause and a fix plan as JSON | Fixer |
 | Fixer | Tirion worker in a git worktree of the target repository | Makes the smallest change that removes the cause. May change the test or the code under test | Verifier |
 | Reviewer | Tirion worker under Omega's `SubagentSupervisor`, read only | Reads the diff against the evidence and the guard rules, and approves or rejects it with reasons | Verifier, or back to the Fixer once |
-| Verifier | Omega tool steps, no model | Checks the diff against the guard rules, reruns the test and the suite, pushes the branch, opens a pull request and waits for SonarQube's check on it | Reporter, or back to the Fixer once |
+| Verifier | Omega tool steps, no model | Checks the diff against the guard rules, reruns the suite, pushes the branch, opens a pull request and waits for SonarQube's check on it | Reporter, or back to the Fixer once |
 | Reporter | Omega tool step | Writes the morning report | The human |
 
 Omega has no model key in this project. Every step that needs a model is a Tirion worker that Omega launches, times, records and can cancel. Every other step is plain code, so its result is the same on a rerun.
@@ -26,32 +26,38 @@ Omega has no model key in this project. Every step that needs a model is a Tirio
 1. Sync the target repository to its main branch and note the commit.
 2. Run the suite in batches. Each run gets the next run number, a seed, a time zone and a load setting from the config. Parse the JUnit XML and append one line to the ledger.
 3. After each batch, triage. A test is flaky when it has passed and failed on the same commit and meets the evidence threshold. A test that always fails is broken, not flaky: Nightjar reports it and leaves it alone.
-4. Open one case at a time for the flaky test with the highest failure rate that has no open case. A case is one Omega workflow run:
+4. Once the ledger has `thresholds.surveyRuns` runs of the commit (the survey, run without pauses), open one case at a time for the flaky test with the highest failure rate that has no open case. A case is one Omega workflow run:
    `collect_evidence` then `diagnose` then `prepare_worktree` then `fix` then `guard` then `review` then `verify` then `commit_push` then `open_pr` then `sonar_check` then `record`.
 5. If `guard`, `review`, `verify` or `sonar_check` fails, the case goes back to the Fixer once with the reason. A second failure closes the case as "needs a human", with the evidence kept.
 6. Keep rerunning until the time budget ends. Rare flakes need many runs, so the hunt does not stop when the first cases close.
 7. After each batch, soak one open fix (see below).
-8. Post the soak totals on the soaked pull requests, write the morning report and stop.
+8. Post the soak totals on the soaked pull requests, write the morning report, post it as an issue if `report.issue` says so, and stop. A failed post is logged and the night ends normally.
+
+Every `heartbeatMinutes` the log gets a `[heartbeat]` line: time in and left, runs, flaky tests, open pull requests, cases needing a human, soak runs and failures, worker sessions used. The log itself says which lines are written, so a restart neither repeats nor skips one.
+
+Tirion ends each headless session with a summary line on stderr. Omega keeps it with the session, and the morning report totals sessions, tokens and cost from it, "as Tirion reported it". A line that cannot be read is counted as "not reported" and never changes whether the session succeeded.
 
 ## How many runs verification needs
 
-A fixed number of green runs proves little for a rare flake: a test that fails on 2% of runs passes 40 in a row about 45% of the time, fixed or not. So `verify` works the number out.
+A fixed number of green runs proves little for a rare flake: a test that fails on 2% of runs passes 40 in a row about 45% of the time, fixed or not. So `verify` works the number out, and measures what the ledger measures: how often the test fails in a run of the whole suite, across the settings the hunt cycles through. Running the test alone would measure something else: a test that fails only after another one has left a port bound always passes alone, and a test with shared state may always fail alone.
 
-- `p` is the test's failure rate on the base commit, over the ledger's runs under the settings it failed with.
-- `n = ceil(ln(maxLuck) / ln(1 - p))` is the smallest number of runs that a test still failing at rate `p` would pass with a chance under `verify.maxLuck` (5%).
-- The test runs `n` times, at least `verify.testRuns` (40) and at most `verify.maxTestRuns` (600).
-- The case records `p`, `n`, the runs done and the chance, and the log prints them. The pull request says in plain words what the runs prove. When the cap bites, the case and the pull request say so, with the chance that remains.
+- The test failed in `k` of the `n` suite runs of the base commit. A few runs say little, so the assumed rate `p` is the one-sided 95% Wilson lower bound of `k/n` (z = 1.645).
+- `ceil(ln(maxLuck) / ln(1 - p))` is the smallest number of runs that a test still failing at rate `p` would pass with a chance under `verify.maxLuck` (5%).
+- The suite runs that many times, at least `verify.minRuns` (40) and at most `verify.maxRuns` (600), each with a new seed, cycling through the hunt's settings in the hunt's order. The case's test has to be reported and pass in every run.
+- When another test fails that the ledger does not mark flaky on the base commit, the run is repeated three times with the same seed and settings. If it does not pass every repeat, the fix broke it and verification fails, naming it. If it does, it is flaky itself: the case keeps its name and count, the pull request shows them, and verification goes on. Repeats do not count towards the runs in a row.
+- The case records `k`, `n`, `p`, the runs done and the chance. The log, the case and the pull request say the same sentence, with the counts. When the cap bites, they say so, with the chance that remains.
 
-The chance assumes that runs fail independently of each other, and `p` is an estimate from the runs seen.
+The chance assumes that runs fail independently of each other.
 
 ## The soak
 
-A night has hours left once its cases are open. After each hunt batch, Nightjar picks the verified fix with an open pull request that has the fewest soak runs, and runs its test in its worktree `soak.batchRuns` (20) times under the settings it used to fail with.
+A night has hours left once its cases are open. After each hunt batch, Nightjar picks the verified fix with an open pull request that has the fewest soak runs, and runs the whole suite in its worktree `soak.batchRuns` (20) times, cycling through the hunt's settings.
 
 - Each run is saved in the case before the next starts, and counts only once saved.
-- The chance is worked out again from the verification runs and the soak runs together.
-- A failed or timed out test means the fix did not hold. The case becomes `fix-regressed`, the failure output is kept, and it is not soaked or sent to the Fixer again. The pull request stays open for a person.
-- A run that gives no result for the test (no report, the test did not run) is not counted, and that fix is left alone for the rest of the night.
+- `k`, `n` and the assumed rate are taken from the ledger again for each batch, and the green runs of verification and soak count together.
+- Another test failing does not fail the fix. If it is not known to be flaky, its name and count are kept in the case and shown in the comment and the report.
+- The case's test failing means the fix did not hold. The case becomes `fix-regressed`, the failure output is kept, and it is not soaked or sent to the Fixer again. The pull request stays open for a person.
+- A run that gives no result for the test (no report, a suite that timed out, the test did not run) is not counted, and that fix is left alone for the rest of the night.
 - The soak opens no case, uses no worker session and starts no run after the night's end.
 - At the end of the night each soaked pull request gets one comment with the totals. A second post in the same night updates it.
 
@@ -77,7 +83,8 @@ References in the Omega repository: `examples/cookbook/39-crash-safe-workflow`, 
 - **Evidence before action.** A case opens only when a test has at least one failure and at least five passes on the same commit, or a failure rate between 1% and 99% over 20 runs or more. Both numbers are in the config.
 - **Guard rules on every fix.** The Verifier rejects a diff that deletes a test, adds a skip, an only or a todo, removes assertions from the flaky test, adds a retry wrapper, or raises a timeout past the cap in the config.
 - **A second opinion.** After the guard rules, a Reviewer (a third Tirion worker, read only) reads the diff against the evidence and can reject it. It catches what a text check misses, such as an assertion loosened from an exact value.
-- **Proof before a pull request.** The fixed test has to pass, under the settings it used to fail with, as many runs in a row as its failure rate asks for (40 to 600, see above). Then the whole suite runs 5 times, and no test may fail that the ledger had not already marked as flaky on the base commit. (The first version asked for 5 clean suite runs, which no fix can meet while other tests are still flaky. The first real case showed that, on 22 December.)
+- **Know the suite first.** A fix is charged with any failure of a test not known to be flaky, so a night opens no case before the survey is done.
+- **Proof before a pull request.** The fixed test has to pass in as many suite runs in a row as the low end of its failure rate asks for (40 to 600, see above), and no other test may be broken by the fix. (An earlier version ran the test alone, which proves nothing for a test that depends on what ran before it. The second real night showed that, on 22 December.)
 - **Small blast radius.** It works only on branches named `nightjar/<test-slug>`, one pull request per test, at most two fix attempts per test per night, and a cap on worker runs per night.
 - **No secrets to leak.** Workers run without the parent's environment.
 - **An honest report.** Restarts, failed fixes and timed-out checks are in the report, with times.

@@ -2,68 +2,14 @@ import { createSandbox } from "./fixtures/sandbox.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import { parseConfig } from "../src/config.ts";
-import { collectEvidence } from "../src/evidence.ts";
 import { commitAndPush, persist } from "../src/publish.ts";
 import { observe, openRegistry, refreshPullRequests } from "../src/registry.ts";
 import { postIssue, reportFile } from "../src/report.ts";
 import type { TestStats } from "../src/triage.ts";
-import { verifyFix } from "../src/verify.ts";
 import { prepareWorktree } from "../src/worktree.ts";
-import { assertOnOneLine, rawConfig, runRecord, tempDir } from "./helpers.ts";
-
-/** A suite with the case's test `a` and another test that fails when its file says so. */
-const SUITE = `
-const { existsSync, writeFileSync } = require("node:fs");
-const test = (name, bad) => '<testcase classname="t.js" name="' + name + '">' + (bad ? '<failure/>' : '') + '</testcase>';
-const other = existsSync("other-fails");
-writeFileSync(process.env.JUNIT_FILE, '<testsuite>' + test("a", existsSync("a-fails")) + test("b", other) + '</testsuite>');
-process.exit(other || existsSync("crash") ? 1 : 0);
-`;
-
-function verification(t: TestContext) {
-  const root = tempDir(t);
-  const worktree = join(root, "target");
-  mkdirSync(worktree);
-  writeFileSync(join(worktree, "suite.js"), SUITE);
-  const raw = rawConfig();
-  const config = parseConfig(
-    { ...raw, test: { ...raw.test, one: { command: ["node", "suite.js", "{file}", "{name}", "{junit}"], env: raw.test.env } }, verify: { testRuns: 1, suiteRuns: 2 } },
-    root,
-  );
-  const records = [runRecord({}, { commit: "c" })];
-  records[0]!.tests = [{ id: "t.js::a", file: "t.js", name: "a", status: "failed", durationMs: 1 }];
-  const evidence = collectEvidence(records, "c", "t.js::a");
-  const verify = (known: string[]) =>
-    verifyFix({ config, evidence, worktree, reports: join(root, "reports"), knownFlaky: new Set(known) });
-  return { worktree, verify };
-}
-
-test("lets a suite run fail only on tests already known to be flaky", async (t) => {
-  const { worktree, verify } = verification(t);
-  const clean = await verify([]);
-  assert.deepEqual(clean.passed && clean.knownFailures, []);
-
-  writeFileSync(join(worktree, "other-fails"), "");
-  // The one-test stage here runs the whole suite, so the other test counts there.
-  assert.equal((await verify(["t.js::b"])).passed, false);
-});
-
-test("records the known flaky tests that failed, and never tolerates the case's own", async (t) => {
-  const { worktree, verify } = verification(t);
-  writeFileSync(join(worktree, "suite.js"), `if (process.argv.length > 2) require("node:fs").rmSync("other-fails", { force: true });
-else require("node:fs").writeFileSync("other-fails", "");\n${SUITE}`);
-  const known = await verify(["t.js::b"]);
-  assert.deepEqual(known.passed && known.knownFailures, ["t.js::b"]);
-
-  const unknown = await verify([]);
-  assertOnOneLine(unknown.passed ? "" : unknown.reason, "suite run 1 of 2", "t.js::b failed");
-
-  writeFileSync(join(worktree, "a-fails"), "");
-  const own = await verify(["t.js::a", "t.js::b"]);
-  assertOnOneLine(own.passed ? "" : own.reason, "test run 1 of 1", "t.js::a failed");
-});
+import { tempDir } from "./helpers.ts";
 
 test("pushes once, never by force, and only the paths it is given", (t) => {
   const sandbox = createSandbox(tempDir(t));

@@ -80,9 +80,10 @@ test("takes a case to verified and leaves the target alone", async (t) => {
   const [pr] = gh().prs;
   assert.deepEqual([gh().prs.length, pr!.head, pr!.base], [1, `nightjar/${id}`, "main"]);
   assertInOrder(pr!.body, "coding agent made this change. A human should review", "| America/Los_Angeles | 2 | 2 | 100% |");
-  assertInOrder(pr!.body, "time zone", "the zone", "3 test runs, 2 suite runs");
+  // 2 failures in 8 runs: at least 8.6%, which takes 34 runs.
+  assertInOrder(pr!.body, "time zone", "the zone", "34 suite runs of the whole suite", "failed in 2 of 8 suite runs");
   const message = pushed("log", "-1", "--format=%B");
-  assertInOrder(message, "zone > holds", "Cause: The code", "3 test runs, 2 suite runs passed");
+  assertInOrder(message, "zone > holds", "Cause: The code", "the test passed in 34 suite runs");
   assert.equal((await openRegistry(root).get(TEST_ID))!.status, "fix-proposed");
   assert.deepEqual([detective.role, detective.task.evidence.failures, detective.task.evidence.passes], ["detective", 2, 6]);
   assert.equal(fixer.task.diagnosis.category, "time zone");
@@ -121,7 +122,7 @@ test("ends needs-human after a second failure, from verify or from the worker", 
 
   assert.equal(record.status, "needs-human");
   assert.match(record.reason!, /answer is unusable/);
-  assertOnOneLine(calls()[3].task.previousFailure, "test run 1 of 3 (America/Los_Angeles", "wrong zone");
+  assertOnOneLine(calls()[3].task.previousFailure, /suite run 2 of \d+ \(America\/Los_Angeles/, "wrong zone");
 });
 
 test("says in plain words that a worker was cancelled for asking permission", async (t) => {

@@ -1,5 +1,8 @@
 /** Strict patterns for values that reach other programs as arguments. None may start with a hyphen. */
 
+/** A count with its noun, such as "1 run" or "2 runs". */
+export const many = (count: number, one: string, more = `${one}s`): string => `${count} ${count === 1 ? one : more}`;
+
 /** `text` without the `char`s at its end. A pattern such as `x+$` takes quadratic time to say this. */
 export function withoutTrailing(text: string, char: string): string {
   let end = text.length;

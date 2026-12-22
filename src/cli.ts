@@ -14,16 +14,26 @@ import { headCommit } from "./target.ts";
 import { childPath } from "./tools.ts";
 import { triage } from "./triage.ts";
 
-const USAGE = `usage: nightjar night --hours H [--config file]
-       nightjar tick [--config file]
-       nightjar report [--issue] [--config file]
-       nightjar status [--config file]
-       nightjar registry [--config file]
-       nightjar hunt --runs N [--config file]
-       nightjar triage [--config file]
-       nightjar case open <test-id> [--config file]
-       nightjar case list [--config file]
-       nightjar case resume [--config file]`;
+const COMMANDS = [
+  ["night --hours H", "hunt and fix flaky tests for H hours"],
+  ["tick", "start tonight's shift if it is due"],
+  ["report [--issue]", "write the last night's report again, and post it"],
+  ["status", "show the night's progress"],
+  ["registry", "list the known flaky tests"],
+  ["hunt --runs N", "run the suite N times and record the results"],
+  ["triage", "show which tests are flaky or broken"],
+  ["case open <test-id>", "open a case for one flaky test"],
+  ["case list", "list the cases"],
+  ["case resume", "resume the unfinished cases"],
+  ["help", "print this list"],
+] as const;
+const WIDTH = Math.max(...COMMANDS.map(([command]) => command.length));
+const USAGE = [
+  "usage: nightjar <command> [--config file]",
+  "",
+  ...COMMANDS.map(([command, does]) => `  nightjar ${command.padEnd(WIDTH)}  ${does}`),
+].join("\n");
+const NAMES = new Set<string>(COMMANDS.map(([command]) => command.split(" ")[0]!));
 
 function printCases(cases: Case[]): void {
   if (cases.length === 0) return console.log("No cases.");
@@ -68,8 +78,16 @@ async function main(argv: string[]): Promise<void> {
       hours: { type: "string" },
       issue: { type: "boolean", default: false },
       config: { type: "string", default: "nightjar.config.json" },
+      help: { type: "boolean", default: false },
     },
   });
+  const [name] = positionals;
+  if (values.help || name === undefined || name === "help") return console.log(USAGE);
+  if (!NAMES.has(name)) {
+    console.error(USAGE);
+    process.exitCode = 2;
+    return;
+  }
   if (positionals[0] === "case") return caseCommand(loadConfig(values.config), positionals.slice(1));
   const command = positionals.length === 1 ? positionals[0] : undefined;
   if (command === "triage") return printTriage(loadConfig(values.config));

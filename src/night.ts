@@ -4,15 +4,16 @@ import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { openCase, resumeCases, type CaseOptions } from "./case.ts";
+import { startHeartbeat, type Counts as HeartbeatCounts } from "./heartbeat.ts";
 import { listCases, readCase, slugFor, soakLine, type Case } from "./casefile.ts";
 import type { Config } from "./config.ts";
 import { batchRunner, ledgerFile } from "./hunt.ts";
 import { openLedger, type Ledger } from "./ledger.ts";
 import { lockNight } from "./lock.ts";
-import { createLogger, localDate, timestamp, type Log } from "./logger.ts";
+import { createLogger, localDate, nightLog, timestamp, type Log } from "./logger.ts";
 import { within } from "./paths.ts";
 import { observe, openRegistry, refreshPullRequests, type Registry } from "./registry.ts";
-import { writeReport } from "./report.ts";
+import { postIssue, writeReport } from "./report.ts";
 import { postSoakComments, soakBatch } from "./soak.ts";
 import { headCommit, syncTarget } from "./target.ts";
 import { triage, type TestStats } from "./triage.ts";
@@ -30,6 +31,8 @@ export interface NightState {
   errors: string[];
   /** Tests the log has already said get no new case tonight. */
   passedOver: string[];
+  /** The commit the log has already said the survey is done for. */
+  surveyed?: string;
   endedAt?: string;
   /** The scheduled start this night is for, when `nightjar tick` started it. */
   slot?: string;
@@ -123,10 +126,31 @@ async function candidates({ config, state, ledger, registry, log, save }: Shift)
   return eligible;
 }
 
-async function openNextCase(shift: Shift): Promise<void> {
-  const { config, state, log, options, save } = shift;
+/** Whether the ledger has seen enough of the commit to judge a fix by. Says so once. */
+function surveyed({ config, state, ledger, log, save }: Shift): boolean {
+  const commit = headCommit(config.target);
+  if (state.surveyed === commit) return true;
+  const records = ledger.read();
+  const runs = records.filter((record) => record.commit === commit && record.tests.length > 0).length;
+  if (runs < config.thresholds.surveyRuns) return false;
+  const { flaky } = triage(records, commit, config.thresholds);
+  log("night", `survey done: ${runs} runs of ${commit.slice(0, 12)}, ${flaky.length} flaky tests`);
+  state.surveyed = commit;
+  save();
+  return true;
+}
+
+/** Opens a case when there is one to open. Answers false while the survey goes on. */
+async function openNextCase(shift: Shift): Promise<boolean> {
+  // Also during the survey: the registry learns of every flaky test, and of regressions.
   const [best] = await candidates(shift);
-  if (!best) return;
+  if (!surveyed(shift)) return false;
+  if (best) await takeUp(shift, best);
+  return true;
+}
+
+/** Opens the case of a test, unless the night has too little left for it. */
+async function takeUp({ config, state, log, options, save }: Shift, best: TestStats): Promise<void> {
   const left = Date.parse(state.deadline) - Date.now();
   let why: string | undefined;
   if (left < config.budgets.reserveMinutes * 60_000) why = `less than ${config.budgets.reserveMinutes} minutes left`;
@@ -154,18 +178,21 @@ async function loop(shift: Shift): Promise<void> {
   const batch = batchRunner({ config, ledger, night: state.night, log, deadline });
   const soaking = { config, registry: shift.registry, log, deadline, unsoakable: new Set<string>() };
   let empty = 0;
+  let surveying = false;
   while (Date.now() < deadline) {
     try {
       await batch(config.batchSize);
       empty = 0;
-      await openNextCase(shift);
+      surveying = !(await openNextCase(shift));
       await soakBatch(soaking);
     } catch (error) {
       log("night", `batch failed: ${(error as Error).message}`);
       empty += 1;
       if (empty >= MAX_EMPTY_BATCHES) throw error;
     }
-    const pause = Math.min(config.budgets.pauseSeconds * 1000, deadline - Date.now());
+    // The survey does not wait between batches. A batch that failed always does.
+    const rest = surveying && empty === 0 ? 0 : config.budgets.pauseSeconds * 1000;
+    const pause = Math.min(rest, deadline - Date.now());
     if (pause > 0) await sleep(pause);
   }
 }
@@ -184,6 +211,45 @@ function summary(config: Config, state: NightState) {
       (record.soak?.lastAt ?? "") >= state.startedAt,
   );
   return { runs, flaky, cases };
+}
+
+/** What a heartbeat line says of the night so far. */
+async function counts({ config, state, registry }: Shift): Promise<HeartbeatCounts> {
+  const { runs, flaky, cases } = summary(config, state);
+  const open = (await registry.list()).filter((entry) => entry.pr?.state === "open");
+  const soaks = cases.flatMap(({ soak }) => (soak && soak.lastAt >= state.startedAt ? soak : []));
+  return {
+    runs: runs.length,
+    flaky: flaky.length,
+    openPullRequests: open.length,
+    needHuman: cases.filter((record) => record.status === "needs-human").length,
+    soakRuns: soaks.reduce((total, soak) => total + soak.runs, 0),
+    soakFailures: soaks.reduce((total, soak) => total + soak.failures, 0),
+    sessions: state.workerSessions,
+    sessionBudget: config.budgets.workerSessions,
+  };
+}
+
+function heartbeat(shift: Shift) {
+  const { config, state, log } = shift;
+  return startHeartbeat({
+    startedAt: Date.parse(state.startedAt),
+    deadline: Date.parse(state.deadline),
+    intervalMs: config.heartbeatMinutes * 60_000,
+    written: readFileSync(nightLog(config.root, state.night), "utf8"),
+    log,
+    count: () => counts(shift),
+  });
+}
+
+/** Posts the morning report where the config asks for it. A failure is logged and ends nothing. */
+async function postReport(config: Config, night: string, log: Log): Promise<void> {
+  if (!config.report.issue) return;
+  try {
+    log("report", `issue: ${await postIssue(config, night)}`);
+  } catch (error) {
+    log("report", `cannot post the issue: ${(error as Error).message}`);
+  }
 }
 
 /** Refuses to start while another night is alive in this folder. */
@@ -233,12 +299,21 @@ export async function runShift(config: Config, state: NightState, takenFrom?: st
       state.errors.push(...(error as Error).message.split("\n"));
       save();
     }
-    await loop({ config, state, ledger, registry, log, options, save });
+    const shift = { config, state, ledger, registry, log, options, save };
+    const pulse = heartbeat(shift);
+    try {
+      await pulse.beat();
+      await loop(shift);
+      await pulse.beat();
+    } finally {
+      pulse.stop();
+    }
     await postSoakComments(config, state.night, state.startedAt, log);
     state.finished = true;
     state.endedAt = new Date().toISOString();
     save();
     log("report", await writeReport(config, state));
+    await postReport(config, state.night, log);
     log("night", "done");
   } finally {
     release();

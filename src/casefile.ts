@@ -2,37 +2,55 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { timestamp } from "./logger.ts";
+import type { Sample } from "./luck.ts";
 import { fileName, isFileName, relativePaths, within } from "./paths.ts";
 import type { Setting } from "./suite.ts";
 
 /** `fix-regressed`: a verified fix whose test failed again in the soak. */
 export type CaseStatus = "open" | "verified" | "needs-human" | "fix-regressed";
 
-/** What the runs of one test proved, and what the soak needs to run it again. */
+/** How often each test failed, by test id. */
+export type Counts = Record<string, number>;
+
+export function addCount(counts: Counts, id: string): void {
+  counts[id] = (counts[id] ?? 0) + 1;
+}
+
+/** One Markdown list item for each test. */
+export const countLines = (counts: Counts): string[] =>
+  Object.entries(counts).map(([id, runs]) => `- \`${id}\`: ${runs} ${runs === 1 ? "run" : "runs"}`);
+
+/** What the suite runs of a fix proved. */
 export interface Verified {
-  /** The failure rate of the base commit under `settings`. */
+  /** The suite runs of the base commit that `rate` was taken from. Absent from an earlier version. */
+  base?: Sample;
+  /** The assumed failure rate before the fix. */
   rate: number;
   /** Runs in a row it takes to get under `verify.maxLuck`. */
   needed: number;
-  /** Runs of the test that passed in a row during verification. */
+  /** Suite runs that passed in a row during verification. */
   done: number;
   /** The chance that a test still failing at `rate` would have passed them all. */
   chance: number;
-  /** `verify.maxTestRuns` allowed fewer runs than `needed`. */
+  /** `verify.maxRuns` allowed fewer runs than `needed`. */
   capped: boolean;
   summary: string;
-  file: string;
-  name: string;
-  /** The settings the test used to fail with. */
-  settings: Setting[];
+  /** Other tests that failed in a run and passed when it was repeated. */
+  repeatPassed?: Counts;
 }
 
 export interface Soak {
+  /** Runs of the whole suite. */
   runs: number;
   failures: number;
   lastAt: string;
   /** What the verification runs and the soak runs say together. */
   summary: string;
+  /**
+   * Other tests that failed and are not known to be flaky. Absent from totals of an earlier version,
+   * which ran the test alone: those runs prove nothing and are not counted on.
+   */
+  others?: Counts;
   /** The run that showed the fix did not hold. */
   failure?: { run: number; setting: Setting; seed: string; message: string; output: string };
 }

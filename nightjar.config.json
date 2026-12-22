@@ -9,13 +9,7 @@
   "install": ["npm", "ci"],
   "test": {
     "command": ["npm", "run", "test:junit"],
-    "env": { "SEED": "{seed}", "JUNIT_FILE": "{junit}" },
-    "one": {
-      "command": [
-        "npx", "vitest", "run", "{file}", "-t", "^{name}$", "--reporter=default", "--reporter=junit"
-      ],
-      "env": { "SEED": "{seed}", "JUNIT_FILE": "{junit}" }
-    }
+    "env": { "SEED": "{seed}", "JUNIT_FILE": "{junit}" }
   },
   "settings": {
     "timeZones": ["UTC", "Asia/Kolkata", "America/Los_Angeles"],
@@ -28,7 +22,8 @@
     "minPasses": 5,
     "minRuns": 20,
     "minRate": 0.01,
-    "maxRate": 0.99
+    "maxRate": 0.99,
+    "surveyRuns": 150
   },
   "budgets": {
     "runTimeoutSeconds": 300,
@@ -39,9 +34,11 @@
     "pauseSeconds": 30
   },
   "sonar": { "waitMinutes": 20, "pollSeconds": 30 },
-  "verify": { "testRuns": 40, "maxTestRuns": 600, "maxLuck": 0.05, "suiteRuns": 5 },
+  "verify": { "minRuns": 40, "maxRuns": 600, "maxLuck": 0.05 },
   "soak": { "batchRuns": 20 },
   "guard": { "maxTimeoutMs": 10000 },
   "schedule": { "at": "23:00", "hours": 6 },
+  "heartbeatMinutes": 30,
+  "report": { "issue": true },
   "worker": { "command": ["tirion"], "timeoutSeconds": 900, "outputSchema": false }
 }

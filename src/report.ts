@@ -5,7 +5,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { FileSubagentSessionStore } from "@future-agi/omega-core";
-import { caseDir, listCases, type Case } from "./casefile.ts";
+import { caseDir, countLines, listCases, type Case } from "./casefile.ts";
 import type { Config, Thresholds } from "./config.ts";
 import { ledgerFile } from "./hunt.ts";
 import { openLedger, type RunRecord } from "./ledger.ts";
@@ -14,7 +14,8 @@ import type { NightState } from "./night.ts";
 import { relativePaths, within } from "./paths.ts";
 import { gh, persist } from "./publish.ts";
 import { triage, type TestStats } from "./triage.ts";
-import { withoutTrailing } from "./values.ts";
+import { parseUsage, type Usage } from "./usage.ts";
+import { many, withoutTrailing } from "./values.ts";
 
 export interface ReportCase extends Case {
   /** The category of the diagnosis, when there is one. */
@@ -25,6 +26,8 @@ export interface ReportSession {
   role: string;
   startedAt: string;
   durationMs: number;
+  /** Absent when Tirion's summary line could not be read. */
+  usage?: Usage;
 }
 
 export interface ReportRecords {
@@ -70,8 +73,6 @@ const REASON_LENGTH = 240;
 const day = (at: number): string => timestamp(new Date(at)).slice(0, 10);
 const clock = (at: number): string => timestamp(new Date(at)).slice(11, 19);
 const moment = (at: number): string => `${day(at)} ${clock(at)}`;
-
-const many = (count: number, one: string, more = `${one}s`): string => `${count} ${count === 1 ? one : more}`;
 
 function duration(ms: number): string {
   const seconds = Math.round(ms / 1000);
@@ -333,6 +334,24 @@ function machineTime({ sessions, lines, runs }: Night): string {
   return `${duration(testing + working + verifying + soaking)} (${parts})`;
 }
 
+const grouped = (value: number): string => value.toLocaleString("en-US");
+
+/** The totals of what Tirion said each session used. */
+function spent(sessions: ReportSession[]): string {
+  const usages = sessions.flatMap((session) => session.usage ?? []);
+  const sum = (of: (usage: Usage) => number): number => usages.reduce((total, usage) => total + of(usage), 0);
+  const parts = [many(sessions.length, "session")];
+  if (usages.length > 0) {
+    const tokens = `${grouped(sum((usage) => usage.inputTokens))} input and ${grouped(sum((usage) => usage.outputTokens))} output tokens`;
+    parts.push(tokens, `$${sum((usage) => usage.cost ?? 0).toFixed(2)}`);
+  }
+  const unpriced = usages.filter((usage) => usage.cost === undefined).length;
+  if (unpriced > 0) parts.push(`no cost given for ${unpriced}`);
+  const unread = sessions.length - usages.length;
+  if (unread > 0) parts.push(`${unread} not reported`);
+  return `- Sessions, tokens and cost, as Tirion reported it: ${parts.join(", ")}`;
+}
+
 function whileYouSlept(night: Night): string[] {
   const { runs, sessions } = night;
   const roles = [...Map.groupBy(sessions, (session) => session.role)].map(([role, group]) => `${group.length} ${role}`);
@@ -344,6 +363,7 @@ function whileYouSlept(night: Night): string[] {
     `- Tests watched: ${tests.size}`,
     `- Settings cycled: ${many(settings.size, "combination")} of time zone, load and test order`,
     `- Worker sessions used: ${sessions.length}${roles.length > 0 ? ` (${roles.join(", ")})` : ""}`,
+    spent(sessions),
     `- Total machine time: ${machineTime(night)}`,
   ];
 }
@@ -362,7 +382,14 @@ function soakSection({ soaked }: Night): string[] {
     ...table([["Test", "Soak runs", "Soak failures", "Pull request"], ...rows]),
     "",
     ...soaked.map(({ testId, soak }) => `- \`${testId}\`: ${soak!.summary}`),
+    ...soaked.flatMap(otherFailures),
   ];
+}
+
+function otherFailures({ testId, soak }: ReportCase): string[] {
+  const lines = countLines(soak!.others ?? {});
+  if (lines.length === 0) return [];
+  return ["", `Not known to be flaky, and failed while we soaked \`${testId}\`:`, "", ...lines];
 }
 
 export function buildReport(input: ReportRecords): string {
@@ -434,7 +461,8 @@ async function sessionsOf(root: string): Promise<ReportSession[]> {
   return (await store.list()).map((session) => {
     const startedAt = session.startedAt ?? session.createdAt;
     const elapsed = session.endedAt ? Date.parse(session.endedAt) - Date.parse(startedAt) : 0;
-    return { role: String(session.metadata?.role), startedAt, durationMs: session.result?.durationMs ?? elapsed };
+    const usage = parseUsage(session.result?.stderr ?? "");
+    return { role: String(session.metadata?.role), startedAt, durationMs: session.result?.durationMs ?? elapsed, usage };
   });
 }
 

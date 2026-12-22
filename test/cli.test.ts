@@ -57,9 +57,18 @@ test("report writes the last night's report again, and posts it as one issue", (
   assert.equal(gh().issues![0]!.title, "Nightjar morning report, 2026-12-22");
 });
 
-test("a command line it does not know gets the usage", (t) => {
+test("no command, help and --help print the commands and exit 0", (t) => {
+  const { root } = fixture(t);
+  for (const args of [[], ["help"], ["--help"], ["night", "--help"]]) {
+    const printed = execFileSync(process.execPath, [CLI, ...args], { cwd: root, encoding: "utf8" });
+    assertInOrder(printed, "usage: nightjar", "nightjar night --hours H", "nightjar case resume");
+  }
+});
+
+test("an unknown command prints the same and exits 2, a known one used wrongly exits 1", (t) => {
   const { nightjar } = fixture(t);
-  for (const args of [[], ["nothing"], ["night"], ["hunt", "--runs", "0"], ["status", "extra"]]) {
-    assert.throws(() => nightjar(...args), /usage: nightjar/, args.join(" "));
+  assert.throws(() => nightjar("nothing"), { status: 2, stderr: /usage: nightjar/ });
+  for (const args of [["night"], ["hunt", "--runs", "0"], ["status", "extra"]]) {
+    assert.throws(() => nightjar(...args), { status: 1, stderr: /usage: nightjar/ }, args.join(" "));
   }
 });

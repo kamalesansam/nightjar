@@ -39,16 +39,22 @@ We reran the suite 276 times, found 6 flaky tests, opened 1 pull request and gav
 | Detective | Tirion worker, read only | Names the cause and a fix plan |
 | Fixer | Tirion worker in a git worktree | Makes the smallest change that removes the cause |
 | Reviewer | Tirion worker, read only | Reads the diff against the evidence and approves or rejects it |
-| Verifier | tool steps, no model | Checks the guard rules, reruns the test and the suite, pushes, opens the pull request, waits for SonarQube |
+| Verifier | tool steps, no model | Checks the guard rules, reruns the suite, pushes, opens the pull request, waits for SonarQube |
 | Reporter | tool step, no model | Writes the morning report |
 
 One case is one workflow run:
 
 `collect_evidence`, `diagnose`, `prepare_worktree`, `fix`, `guard`, `review`, `verify`, `commit_push`, `open_pr`, `sonar_check`, `record`.
 
-`verify` runs the test as often as its failure rate asks for. With `p` the rate under the settings it failed with, that is `ceil(ln(0.05) / ln(1 - p))` runs, so that a test still failing at `p` would pass them all less than 1 time in 20 (`verify.maxLuck`). It is never fewer than `verify.testRuns` (40) or more than `verify.maxTestRuns` (600). The pull request says what the runs prove, and says so when the cap left a bigger chance.
+A night first gets to know the suite: it opens no case before the ledger has `thresholds.surveyRuns` runs of the commit, and does not pause between batches until then. `nightjar case open` is not held back.
 
-After each hunt batch the night also soaks one open fix: it runs the test of the verified case with an open pull request and the fewest soak runs `soak.batchRuns` (20) more times. A failure marks the case `fix-regressed` and stops its soak. At the end of the night each soaked pull request gets one comment with the totals, which `status`, `case list` and the morning report show too. The soak uses no worker session.
+`verify` measures what the ledger measures: runs of the whole suite in the fix's worktree, each with a new seed, cycling through the hunt's settings in the hunt's order. A test that only fails after another test of its file passes alone, fixed or not, so the test is never run alone. If the test failed in `k` of the base commit's `n` suite runs, the check assumes the one-sided 95% Wilson lower bound of `k/n`, call it `p`, and runs the suite `ceil(ln(0.05) / ln(1 - p))` times, so that a test still failing at `p` would pass them all less than 1 time in 20 (`verify.maxLuck`). It is never fewer than `verify.minRuns` (40) or more than `verify.maxRuns` (600). The case's test has to be reported and pass in every run. The pull request gives the counts and says what the runs prove, and says so when the cap left a bigger chance.
+
+When another test fails in a verification run and is not known to be flaky on the base commit, that run is repeated three times with the same seed and settings. If the test does not pass every repeat, the fix broke it. If it does, it is flaky itself: the case and the pull request name it, and verification goes on.
+
+After each hunt batch the night also soaks one open fix: it runs the whole suite in the worktree of the verified case with an open pull request and the fewest soak runs, `soak.batchRuns` (20) more times. The case's test failing marks the case `fix-regressed` and stops its soak. Another test failing does not, and is named if it is not known to be flaky. The soak judges by what the ledger says at that time, and counts the green runs of verification and soak together.
+
+Every `heartbeatMinutes` (30) the log gets a `[heartbeat]` line with the night so far. With `report.issue` the morning report is posted as an issue on the target at the end of the shift. At the end of the night each soaked pull request gets one comment with the totals, which `status`, `case list` and the morning report show too. The soak uses no worker session.
 
 A fix that fails the guard rules, the Reviewer, verification or SonarQube gets one more attempt. A second failure ends the case as `needs-human`, with the evidence kept in `state/cases/<id>/`. A SonarQube check that times out (20 minutes) or never appears also ends it that way, and leaves the pull request open. A test that fails every time is broken, not flaky: it is reported and left alone.
 
@@ -59,7 +65,8 @@ A fix that fails the guard rules, the Reviewer, verification or SonarQube gets o
 | A case opens only with enough evidence: a failure and five passes on one commit, or a 1% to 99% failure rate over 20 runs (both set in the config) | [src/triage.ts](src/triage.ts) |
 | No fix may delete or skip a test, remove assertions from the flaky test, add a retry or raise a timeout past the cap | [src/guard.ts](src/guard.ts) |
 | A second worker reviews every diff, and a review that cannot be read approves nothing | [src/case.ts](src/case.ts) |
-| The test passes 40 to 600 runs in a row, as its failure rate asks, then in 5 suite runs no other test may fail unless it was already known to be flaky | [src/verify.ts](src/verify.ts) |
+| The test passes in 40 to 600 suite runs in a row, as the low end of its failure rate asks, and another test that fails must either be known to be flaky or pass three repeats of the run | [src/verify.ts](src/verify.ts) |
+| No case is opened before the suite has been run often enough to know its flaky tests | [src/night.ts](src/night.ts) |
 | Only `nightjar/<test>` branches, never a force-push, never a merge | [src/publish.ts](src/publish.ts) |
 | A fix that fails in the soak is marked `fix-regressed` and is not sent to the Fixer again that night | [src/soak.ts](src/soak.ts) |
 | The log and the report print paths relative to the config folder | [src/paths.ts](src/paths.ts) |
@@ -89,15 +96,26 @@ npm install
 npm link        # puts `nightjar` on your PATH; `node src/cli.ts` works without it
 ```
 
-Configure the target in [nightjar.config.json](nightjar.config.json): `target` (its path, GitHub `owner/name`, branch, source and test folders), `install`, and `test` (the whole suite, and `test.one` for a single test, with `{seed}`, `{junit}`, `{file}` and `{name}`). Clone the target beside this repository, on its branch and with no uncommitted changes. Then, from this folder:
+Configure the target in [nightjar.config.json](nightjar.config.json): `target` (its path, GitHub `owner/name`, branch, source and test folders), `install`, and `test` (the command that runs the whole suite, with `{seed}` and `{junit}`). The settings that decide how much it takes:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `thresholds.surveyRuns` | 60 (150 here) | Runs of the commit before a night opens its first case |
+| `verify.minRuns`, `verify.maxRuns` | 40, 600 | Fewest and most suite runs a fix is verified with |
+| `verify.maxLuck` | 0.05 | The chance of passing by luck to get under |
+| `soak.batchRuns` | 20 | Suite runs of one soak batch |
+| `heartbeatMinutes` | 30 | Between two summary lines in the log |
+| `report.issue` | false (true here) | Post the morning report as an issue on the target |
+
+Clone the target beside this repository, on its branch and with no uncommitted changes. Then, from this folder:
 
 ```sh
 nightjar night --hours 6
 ```
 
-Other commands: `status`, `report [--issue]`, `registry`, `tick`, `hunt --runs N`, `triage`, `case open <test-id>`, `case list`, `case resume`. `nightjar report --issue` posts the last night's report as an issue on the target, one per night, and updates it if it is there.
+`nightjar help` lists the commands. Others are `status`, `report [--issue]`, `registry`, `tick`, `hunt --runs N`, `triage`, `case open <test-id>`, `case list`, `case resume`. `nightjar report --issue` posts the last night's report as an issue on the target, one per night, and updates it if it is there.
 
-The config file must be inside the folder you run `nightjar` from, and the target must be inside that folder's parent. Programs are found on your `PATH`. For one that lives elsewhere, give its absolute path in the config, such as `"tools": { "gh": "/opt/tools/bin/gh" }`. Optional environment settings are in [.env.example](.env.example). Nightjar does not pull the target: pull it yourself after you merge a fix, so that a test that flakes again is reported as a regression.
+The config file must be inside the folder you run `nightjar` from, and the target must be inside that folder's parent. Programs are found on your `PATH`. For one that lives elsewhere, give its absolute path in the config, such as `"tools": { "gh": "/opt/tools/bin/gh" }`. Optional environment settings are in [.env.example](.env.example). The morning report totals the worker sessions, tokens and cost as Tirion reported them. Nightjar does not pull the target: pull it yourself after you merge a fix, so that a test that flakes again is reported as a regression.
 
 ## Running every night
 

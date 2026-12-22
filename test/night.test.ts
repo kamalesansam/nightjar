@@ -38,6 +38,8 @@ test("hunts, takes one case to its pull request, and remembers it the next night
   const report = readFileSync(reportFile(root, state.night), "utf8");
   assertOnOneLine(report, /\| zone > holds +\| \d+\/\d+ /, /\| fix proposed +\| https:/);
   assert.match(report, /Worker sessions used: 3 \(1 detective, 1 fixer, 1 reviewer\)/);
+  assert.match(report, /as Tirion reported it: 3 sessions, 3,000 input and 300 output tokens, \$0\.03\n/);
+  assert.equal(gh().issues, undefined);
   assert.match(report, /Review https:\S+ for `test\/zone\.test\.js::zone > holds`\. SonarQube passed it\./);
   assertInOrder(report, "Nothing went wrong.", "Shift ended at ");
   assertInOrder(formatStatus(config), /finished\nruns done: \d+\nflaky tests found: 1/, /verified +record/);
@@ -58,6 +60,43 @@ test("hunts, takes one case to its pull request, and remembers it the next night
   assert.deepEqual(readNight(root)!.regressions, [TEST_ID]);
   assert.equal((await openRegistry(root).get(TEST_ID))!.status, "fix-proposed", "the new case proposed a new fix");
   assert.equal(gh().prs.length, 2);
+});
+
+test("surveys before the first case, posts its report and writes its heartbeats", async (t) => {
+  const { root, config, gh } = fixture(t);
+  config.thresholds.surveyRuns = 12;
+  config.budgets.pauseSeconds = 1;
+  config.report.issue = true;
+  config.heartbeatMinutes = 2 / 60;
+  const output = quiet(t);
+  await runNight(config, 6 * SECONDS);
+  output.mock.restore();
+
+  const state = readNight(root)!;
+  const log = readFileSync(join(root, "runs", state.night, "night-shift.log"), "utf8");
+  assertInOrder(log, "run 12 ", "survey done: 12 runs", "[collect_evidence] case ");
+  assert.equal(log.match(/survey done/g)!.length, 1);
+  assert.equal(log.match(/\[heartbeat\]/g)!.length, 3);
+  assertOnOneLine(log, "[heartbeat] ", " left: ", " flaky test", "of 40 worker sessions used");
+  assertOnOneLine(log, "[report] issue: https://github.example/owner/shop/issues/1");
+  assert.equal(gh().issues![0]!.title, `Nightjar morning report, ${state.night}`);
+});
+
+test("ends normally when the report cannot be posted", async (t) => {
+  const { root, config, editGh } = fixture(t);
+  config.report.issue = true;
+  config.thresholds.surveyRuns = 1000;
+  // The stand-in `gh` fails on a state it cannot use.
+  editGh((state) => Object.assign(state, { issues: 1 }));
+  const output = quiet(t);
+  await runNight(config, 2 * SECONDS);
+  output.mock.restore();
+
+  const state = readNight(root)!;
+  assert.equal(state.finished, true);
+  assert.deepEqual(listCases(root), [], "no case before the survey is done");
+  const log = readFileSync(join(root, "runs", state.night, "night-shift.log"), "utf8");
+  assertInOrder(log, "cannot post the issue: ", "[night] done");
 });
 
 test("opens no case with too little time or too few sessions left, or while a pull request is open", async (t) => {

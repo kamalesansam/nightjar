@@ -38,6 +38,8 @@ for (const [file, content] of Object.entries(step.files ?? {})) {
   if (content === null) rmSync(join(option("-C"), file));
   else writeFileSync(join(option("-C"), file), content);
 }
+const summary = "1 tool call, 1 file, stand-in, 1,000 input and 100 output tokens, $0.01, session sess_1";
+if (!step.asks) console.error(`tirion: done after 1s, ${summary}`);
 if (step.asks) {
   console.error("tirion: cancelled after 8s\nerror: non-interactive prompt requested permission; choose a mode");
   process.exitCode = 1;

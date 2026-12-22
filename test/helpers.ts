@@ -55,7 +55,6 @@ export const rawConfig = () => ({
   test: {
     command: ["node", "suite.js"],
     env: { SEED: "{seed}", JUNIT_FILE: "{junit}" },
-    one: { command: ["node", "one.js", "{file}", "{name}", "{junit}"] },
   },
   settings: { timeZones: ["UTC", "America/Los_Angeles"], load: [false] },
   batchSize: 2,

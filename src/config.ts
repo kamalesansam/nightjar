@@ -21,19 +21,24 @@ export interface Config {
   tools: Record<string, string>;
   /** Run in a new worktree that has no `node_modules`. */
   install: string[];
-  test: Command & { one: Command };
+  test: Command;
   settings: { timeZones: string[]; load: boolean[]; shuffle: boolean[] };
   batchSize: number;
-  thresholds: Thresholds;
+  /** A night opens no case before the ledger has `surveyRuns` runs of the commit. */
+  thresholds: Thresholds & { surveyRuns: number };
   budgets: Budgets;
   sonar: { waitMinutes: number; pollSeconds: number };
-  verify: RunLimits & { suiteRuns: number };
+  verify: RunLimits;
   /** Runs of one soak batch. */
   soak: { batchRuns: number };
   guard: { maxTimeoutMs: number };
   /** When `nightjar tick` starts a shift, in local time, and for how long. */
   schedule: { at: string; hours: number };
   worker: { command: string[]; timeoutSeconds: number; outputSchema: boolean };
+  /** Whether a night posts its morning report as an issue on the target. */
+  report: { issue: boolean };
+  /** Between two summary lines in the log of a night. */
+  heartbeatMinutes: number;
 }
 
 export interface Budgets {
@@ -139,14 +144,6 @@ function parseCommand(value: unknown, key: string, placeholders: string[]): Comm
   return { command, env };
 }
 
-function parseTest(value: unknown): Config["test"] {
-  const test = object(value, "test");
-  return {
-    ...parseCommand(test, "test", ["{seed}", "{junit}"]),
-    one: parseCommand(test.one, "test.one", ["{file}", "{name}", "{junit}"]),
-  };
-}
-
 /** `NIGHTJAR_WORKER`, a JSON array, replaces the worker command: tests put a stand-in there. */
 function parseWorker(value: unknown, override: string | undefined): Config["worker"] {
   const raw = object(value ?? {}, "worker");
@@ -179,7 +176,7 @@ function parseBudgets(value: unknown): Budgets {
   };
 }
 
-function parseThresholds(value: unknown): Thresholds {
+function parseThresholds(value: unknown): Config["thresholds"] {
   const raw = object(value, "thresholds");
   const thresholds = {
     minFailures: count(raw.minFailures, "thresholds.minFailures"),
@@ -187,6 +184,7 @@ function parseThresholds(value: unknown): Thresholds {
     minRuns: count(raw.minRuns, "thresholds.minRuns"),
     minRate: rate(raw.minRate, "thresholds.minRate"),
     maxRate: rate(raw.maxRate, "thresholds.maxRate"),
+    surveyRuns: count(raw.surveyRuns ?? 60, "thresholds.surveyRuns"),
   };
   if (thresholds.minRate > thresholds.maxRate) fail("thresholds.minRate", "no higher than thresholds.maxRate");
   return thresholds;
@@ -203,12 +201,12 @@ function parseSchedule(value: unknown): Config["schedule"] {
 
 function parseVerify(value: unknown): Config["verify"] {
   const raw = object(value ?? {}, "verify");
-  const testRuns = count(raw.testRuns ?? 40, "verify.testRuns");
-  const maxTestRuns = count(raw.maxTestRuns ?? 600, "verify.maxTestRuns");
-  if (maxTestRuns < testRuns) fail("verify.maxTestRuns", "no lower than verify.testRuns");
+  const minRuns = count(raw.minRuns ?? 40, "verify.minRuns");
+  const maxRuns = count(raw.maxRuns ?? 600, "verify.maxRuns");
+  if (maxRuns < minRuns) fail("verify.maxRuns", "no lower than verify.minRuns");
   const maxLuck = rate(raw.maxLuck ?? 0.05, "verify.maxLuck");
   if (maxLuck === 0 || maxLuck === 1) fail("verify.maxLuck", "above 0 and below 1");
-  return { testRuns, maxTestRuns, maxLuck, suiteRuns: count(raw.suiteRuns ?? 5, "verify.suiteRuns") };
+  return { minRuns, maxRuns, maxLuck };
 }
 
 export function parseConfig(value: unknown, root: string): Config {
@@ -218,6 +216,7 @@ export function parseConfig(value: unknown, root: string): Config {
   const sonar = object(raw.sonar ?? {}, "sonar");
   const soak = object(raw.soak ?? {}, "soak");
   const guard = object(raw.guard ?? {}, "guard");
+  const report = object(raw.report ?? {}, "report");
   const home = within(root, ".");
   // The target may sit beside the config's folder, and no further out.
   const path = within(dirname(home), resolve(home, text(target.path, "target.path")));
@@ -236,7 +235,7 @@ export function parseConfig(value: unknown, root: string): Config {
       tests: folders(target.tests ?? ["test"], "target.tests"),
     },
     install: argv(raw.install ?? ["npm", "ci"], "install"),
-    test: parseTest(raw.test),
+    test: parseCommand(raw.test, "test", ["{seed}", "{junit}"]),
     settings: {
       timeZones: list(timeZone)(settings.timeZones, "settings.timeZones"),
       load: list(flag)(settings.load, "settings.load"),
@@ -255,6 +254,8 @@ export function parseConfig(value: unknown, root: string): Config {
     schedule: parseSchedule(raw.schedule),
     worker: parseWorker(raw.worker, process.env.NIGHTJAR_WORKER),
     tools: parseTools(raw.tools),
+    report: { issue: flag(report.issue ?? false, "report.issue") },
+    heartbeatMinutes: positive(raw.heartbeatMinutes ?? 30, "heartbeatMinutes"),
   };
   useTools(config.tools);
   return config;

@@ -1,10 +1,30 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chancePassing, luckSentence, percent, planRuns, runsNeeded } from "../src/luck.ts";
+import { assumedRate, chancePassing, luckSentence, percent, planRuns, runsNeeded } from "../src/luck.ts";
 import { relativePaths } from "../src/paths.ts";
 import { assertOnOneLine } from "./helpers.ts";
 
-const LIMITS = { testRuns: 40, maxTestRuns: 600, maxLuck: 0.05 };
+const LIMITS = { minRuns: 40, maxRuns: 600, maxLuck: 0.05 };
+
+test("assumes the low end of what the runs allow", () => {
+  assert.equal(percent(assumedRate({ failures: 73, runs: 276 })), "22%");
+  assert.equal(assumedRate({ failures: 0, runs: 50 }), 0);
+  assert.equal(assumedRate({ failures: 0, runs: 0 }), 0);
+  // Every run failed: still below 1, and the lower the fewer runs there were.
+  assert.ok(assumedRate({ failures: 1, runs: 1 }) < assumedRate({ failures: 10, runs: 10 }));
+  assert.ok(Math.abs(assumedRate({ failures: 1, runs: 1 }) - 1 / (1 + 1.645 ** 2)) < 1e-12);
+  assert.ok(Math.abs(assumedRate({ failures: 1, runs: 2 }) - 0.1217) < 1e-3);
+});
+
+test("never assumes a rate above the share of failures", () => {
+  for (const runs of [1, 2, 3, 5, 10, 100, 100_000]) {
+    for (let failures = 0; failures <= Math.min(runs, 100); failures += 1) {
+      const rate = assumedRate({ failures, runs });
+      assert.ok(rate >= 0 && rate <= failures / runs, `${failures}/${runs}`);
+    }
+    assert.ok(assumedRate({ failures: runs, runs }) <= 1);
+  }
+});
 
 test("needs the fewest runs that leave less than the allowed chance", () => {
   for (const rate of [0.5, 0.1, 0.021, 0.001]) {
@@ -37,17 +57,19 @@ test("writes this machine's folders relative to the config folder", () => {
   assert.equal(relativePaths("/usr/bin/git", "/"), "/usr/bin/git");
 });
 
-test("says it in plain words", () => {
+test("says it in plain words, with the counts", () => {
   assert.equal(
-    luckSentence(0.021, 142, 0.05),
-    "The test used to fail on 2.1% of runs. It passed 142 runs in a row. " +
-      "If nothing had changed, that would happen about 1 time in 20.",
+    luckSentence({ failures: 73, runs: 276 }, 40, 0.05),
+    "Before the fix the test failed in 73 of 276 suite runs (26%). The true rate could be as low as 22%, " +
+      "so that is the rate this check assumes. After the fix it passed in 40 suite runs in a row, " +
+      "under the same mix of time zones, load and test order. " +
+      "If the fix had changed nothing, that would happen about 1 time in 24488.",
   );
-  assert.match(
-    luckSentence(0.001, 600, 0.05),
-    /about 55% of the time\. Bringing that chance under 5% takes 2995 runs in a row\.$/,
+  assertOnOneLine(
+    luckSentence({ failures: 1, runs: 1000 }, 600, 0.05),
+    "of the time.",
+    /Bringing that chance under 5% takes \d+ runs in a row\.$/,
   );
-  assertOnOneLine(luckSentence(1, 40, 0.05), "fail on 100% of runs", /that could not happen\.$/);
-  assert.match(luckSentence(0.5, 40, 0.05), /less than 1 time in a million\.$/);
+  assert.match(luckSentence({ failures: 50, runs: 100 }, 100, 0.05), /less than 1 time in a million\.$/);
   assert.equal(percent(2 / 3), "67%");
 });

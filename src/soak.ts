@@ -5,18 +5,28 @@
  */
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { caseDir, listCases, worktreeDir, writeCase, type Case, type Soak, type Verified } from "./casefile.ts";
+import {
+  addCount,
+  caseDir,
+  countLines,
+  listCases,
+  worktreeDir,
+  writeCase,
+  type Case,
+  type Soak,
+} from "./casefile.ts";
 import type { Config } from "./config.ts";
-import { collectEvidence } from "./evidence.ts";
+import { baseline, type Baseline } from "./evidence.ts";
 import { ledgerFile } from "./hunt.ts";
 import { openLedger } from "./ledger.ts";
 import { timestamp, type Log } from "./logger.ts";
-import { chancePassing, luckSentence, runsNeeded } from "./luck.ts";
+import { luckSentence } from "./luck.ts";
 import { relativePaths, within } from "./paths.ts";
 import { gh, persist } from "./publish.ts";
 import type { Registry } from "./registry.ts";
+import { settingFor } from "./runner.ts";
 import type { SuiteResult } from "./suite.ts";
-import { oneTest, problem, runInWorktree } from "./verify.ts";
+import { newSeed, ownProblem, runInWorktree, unknownFailures } from "./verify.ts";
 
 export interface Soaking {
   config: Config;
@@ -39,51 +49,46 @@ async function nextFix({ config, registry, unsoakable }: Soaking): Promise<Case 
     .sort((a, b) => (a.soak?.runs ?? 0) - (b.soak?.runs ?? 0))[0];
 }
 
-/** For a case verified before its record kept this: read from the ledger, counting no earlier run. */
-function fromLedger(config: Config, record: Case): Verified {
-  const evidence = collectEvidence(openLedger(ledgerFile(config)).read(), record.commit, record.testId);
-  const { failingRate: rate, file, name, failingSettings: settings } = evidence;
-  const needed = runsNeeded(rate, config.verify.maxLuck);
-  const summary = luckSentence(rate, 0, config.verify.maxLuck);
-  return { rate, needed, done: 0, chance: chancePassing(rate, 0), capped: false, summary, file, name, settings };
-}
-
 function failureOf(result: SuiteResult, testId: string): { message: string; output: string } | undefined {
   const own = result.tests.find((test) => test.id === testId);
-  if (own?.status === "failed") return { message: own.message ?? "", output: own.output ?? "" };
-  return result.timedOut ? { message: "timed out", output: "" } : undefined;
+  return own?.status === "failed" ? { message: own.message ?? "", output: own.output ?? "" } : undefined;
 }
 
 interface Fix {
   record: Case;
-  verification: Verified;
+  /** What the ledger says of the base commit now. */
+  base: Baseline;
   worktree: string;
   /** Where the report and the output of the runs go. */
   folder: string;
 }
 
-/** One run of the fixed test, saved in its case. Throws when the run says neither passed nor failed. */
+/** One suite run of a fix, saved in its case. Throws when the test neither passed nor failed. */
 async function soakRun({ config, registry }: Soaking, fix: Fix): Promise<Case> {
-  const { record, verification, worktree, folder } = fix;
-  const soaked = record.soak ?? { runs: 0, failures: 0 };
+  const { record, base, worktree, folder } = fix;
+  const soaked = record.soak?.others ? record.soak : { runs: 0, failures: 0, others: {} };
   const run = soaked.runs + 1;
-  const setting = verification.settings[soaked.runs % verification.settings.length]!;
+  const setting = settingFor(config.settings, run);
+  const seed = newSeed();
   const files = join(folder, "run");
-  const values = oneTest(worktree, verification);
-  const template = config.test.one;
-  const { result, seed } = await runInWorktree({ config, worktree, template, values, setting, files });
+  const result = await runInWorktree({ config, worktree, setting, seed, files });
 
   const failure = failureOf(result, record.testId);
-  const found = failure ? undefined : problem(result, record.testId, new Set());
+  const found = failure ? undefined : ownProblem(result, record.testId);
   if (found !== undefined) throw new Error(found);
 
+  const others = { ...soaked.others };
+  for (const id of unknownFailures(result, record.testId, base.knownFlaky)) addCount(others, id);
   const failures = soaked.failures + (failure ? 1 : 0);
-  const passed = verification.done + run - failures;
+  // Verification of an earlier version ran the test alone, so its runs are not counted.
+  const verified = record.verification?.base ? record.verification.done : 0;
+  const passed = verified + run - failures;
   const soak: Soak = {
     runs: run,
     failures,
     lastAt: new Date().toISOString(),
-    summary: luckSentence(verification.rate, passed, config.verify.maxLuck),
+    summary: luckSentence(base, passed, config.verify.maxLuck),
+    others,
   };
   let { status, reason } = record;
   if (failure) {
@@ -100,7 +105,7 @@ async function soakRun({ config, registry }: Soaking, fix: Fix): Promise<Case> {
     const known = await registry.get(record.testId);
     if (known) await registry.save({ ...known, status: "needs-human" });
   }
-  return writeCase(config.root, { ...record, status, reason, verification, soak }, record.updatedAt);
+  return writeCase(config.root, { ...record, status, reason, soak }, record.updatedAt);
 }
 
 /** Up to `soak.batchRuns` runs of one open fix, fewer when it fails or the time is up. */
@@ -114,10 +119,11 @@ export async function soakBatch(soaking: Soaking): Promise<void> {
   try {
     const worktree = worktreeDir(config.root, id);
     if (!existsSync(worktree)) throw new Error(`its worktree ${worktree} is gone`);
-    const verification = record.verification ?? fromLedger(config, record);
+    const records = openLedger(ledgerFile(config)).read();
+    const base = baseline(records, record.commit, testId, config.thresholds);
     const folder = within(caseDir(config.root, id), "soak");
     while (ran < config.soak.batchRuns && record.status === "verified" && Date.now() < deadline) {
-      record = await soakRun(soaking, { record, verification, worktree, folder });
+      record = await soakRun(soaking, { record, base, worktree, folder });
       ran += 1;
     }
   } catch (error) {
@@ -134,7 +140,11 @@ export async function soakBatch(soaking: Soaking): Promise<void> {
 const COMMENT_LENGTH = 1000;
 
 function commentBody(marker: string, night: string, record: Case): string {
-  const { runs, failures, lastAt, summary, failure } = record.soak!;
+  const { runs, failures, lastAt, summary, failure, others = {} } = record.soak!;
+  const unexplained = countLines(others).join("\n");
+  const other = unexplained
+    ? `\nThese tests, not known to be flaky on the base commit, failed in soak runs:\n\n${unexplained}\n`
+    : "";
   const detail = failure
     ? `\nThe failure:\n\n\`\`\`\n${failure.message.slice(0, COMMENT_LENGTH).replaceAll("```", "'''")}\n\`\`\`\n`
     : "";
@@ -144,7 +154,7 @@ function commentBody(marker: string, night: string, record: Case): string {
 Soak runs: ${runs}. Failures: ${failures}. Last run: ${timestamp(new Date(lastAt))}.
 
 ${summary}
-${detail}`;
+${other}${detail}`;
 }
 
 /** Creates tonight's comment on a pull request, or updates it when it is there already. */

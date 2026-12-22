@@ -27,7 +27,7 @@ process.env.OMEGA_STORE_ENCRYPTION = "off";
 /** The suite's one test fails in the time zone that `src/zone.txt` names. */
 const RUN_SUITE = `
 const { readFileSync, writeFileSync } = require("node:fs");
-const junit = process.argv[4] ?? process.env.JUNIT_FILE;
+const junit = process.env.JUNIT_FILE;
 const bad = readFileSync("src/zone.txt", "utf8").trim() === process.env.TZ;
 writeFileSync(junit, '<testsuite><testcase classname="test/zone.test.js" name="zone &gt; holds">' +
   (bad ? '<failure message="wrong zone"/>' : '') + '</testcase></testsuite>');
@@ -76,7 +76,6 @@ export function createSandbox(root: string, options: Options = {}) {
   const origin = join(root, "origin.git");
   for (const folder of ["src", "test"]) mkdirSync(join(target, folder), { recursive: true });
   writeFileSync(join(target, "suite.js"), RUN_SUITE);
-  writeFileSync(join(target, "one.js"), RUN_SUITE);
   writeFileSync(join(target, "src", "zone.txt"), "America/Los_Angeles\n");
   writeFileSync(join(target, "test", "zone.test.js"), TEST_FILE);
   writeFileSync(join(target, ".gitignore"), "node_modules/\n");
@@ -108,14 +107,13 @@ export function createSandbox(root: string, options: Options = {}) {
     test: {
       command: ["node", "suite.js"],
       env: { SEED: "{seed}", JUNIT_FILE: "{junit}" },
-      one: { command: ["node", "one.js", "{file}", "{name}", "{junit}"] },
     },
     settings: { timeZones: ["UTC", "America/Los_Angeles"], load: [false] },
     batchSize: 4,
-    thresholds: { minFailures: 1, minPasses: 2, minRuns: 20, minRate: 0.01, maxRate: 0.99 },
+    thresholds: { minFailures: 1, minPasses: 2, minRuns: 20, minRate: 0.01, maxRate: 0.99, surveyRuns: 8 },
     budgets: { runTimeoutSeconds: 30, huntMinutes: 5, reserveMinutes: 0, pauseSeconds: 1 },
     sonar: { waitMinutes: 0.03, pollSeconds: 0.05 },
-    verify: { testRuns: 3, suiteRuns: 2 },
+    verify: { minRuns: 3 },
     soak: { batchRuns: 2 },
     worker: { command: [process.execPath, STAND_IN, scriptFile], timeoutSeconds: 60 },
   };

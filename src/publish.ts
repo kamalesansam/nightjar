@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
+import { countLines, type Counts } from "./casefile.ts";
 import type { Config } from "./config.ts";
 import type { Evidence } from "./evidence.ts";
 import { resolveTool, toolEnv } from "./tools.ts";
@@ -158,10 +159,12 @@ export interface Proof {
   /** What the Fixer says it changed. */
   changed: string;
   paths: string[];
-  /** Such as "40 test runs, 5 suite runs". */
+  /** Such as "40 suite runs". */
   runs: string;
   knownFailures: string[];
-  /** What the test runs prove, in plain words. Absent for a fix verified by an earlier version. */
+  /** Other tests that failed in a run and passed when it was repeated. */
+  repeatPassed?: Counts;
+  /** What the runs prove, in plain words. Absent for a fix verified by an earlier version. */
   luck?: string;
 }
 
@@ -170,7 +173,7 @@ export function commitMessage({ evidence, diagnosis, runs }: Proof): string {
     `Fix flaky test: ${evidence.name}`,
     `Test: ${evidence.testId}`,
     `Cause: ${String(diagnosis.rootCause)}`,
-    `Proof: ${runs} passed`,
+    `Proof: the test passed in ${runs}`,
   ].join("\n\n");
 }
 
@@ -185,6 +188,12 @@ export function pullRequestBody(proof: Proof): string {
   const { evidence, diagnosis, changed, paths, runs, knownFailures, luck } = proof;
   const all = { runs: evidence.passes + evidence.failures, failures: evidence.failures, rate: evidence.rate };
   const known = knownFailures.map((id) => `- \`${id}\``).join("\n");
+  const repeated = countLines(proof.repeatPassed ?? {}).join("\n");
+  const notes = [
+    luck,
+    known && `These tests, already known to be flaky on the base commit, failed in some runs:\n\n${known}`,
+    repeated && `These tests failed once in these runs and passed when the run was repeated:\n\n${repeated}`,
+  ];
   return `A coding agent made this change. A human should review it before merging.
 
 ## The flaky test
@@ -211,6 +220,6 @@ Files: ${paths.map((path) => `\`${path}\``).join(", ")}
 
 ## Verification
 
-${runs} under the settings the test used to fail with: the test passed in every run.
-${luck ? `\n${luck}\n` : ""}${known ? `\nThese tests, already known to be flaky on the base commit, failed in some suite runs:\n\n${known}\n` : ""}`;
+${runs} of the whole suite, under the hunt's mix of settings: the test passed in every one.
+${notes.filter(Boolean).map((note) => `\n${note}\n`).join("")}`;
 }

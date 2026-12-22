@@ -11,9 +11,9 @@ import {
   toolStep,
   type AgentWorkflowCheckpoint,
 } from "@future-agi/omega-core";
-import { caseDir, listCases, readCase, slugFor, worktreeDir, writeCase, type Case } from "./casefile.ts";
+import { caseDir, listCases, readCase, slugFor, worktreeDir, writeCase, type Case, type Counts } from "./casefile.ts";
 import type { Config } from "./config.ts";
-import { collectEvidence, type Evidence } from "./evidence.ts";
+import { baseline, collectEvidence, type Evidence } from "./evidence.ts";
 import { checkGuard, GUARD_RULES } from "./guard.ts";
 import { checkpointSaver, ledgerFile } from "./hunt.ts";
 import { openLedger } from "./ledger.ts";
@@ -81,7 +81,9 @@ interface Outcome {
   paths?: string[];
   runs?: string;
   knownFailures?: string[];
-  /** What the runs of the test prove, in plain words. */
+  /** Other tests that failed in a run and passed when it was repeated. */
+  repeatPassed?: Counts;
+  /** What the runs prove, in plain words. */
   luck?: string;
 }
 
@@ -199,19 +201,19 @@ function caseTools(context: Context): ToolRegistry {
     return { ...guarded, passed: approved, reason: approved ? undefined : `the Reviewer rejected the fix: ${why}` };
   };
 
-  const verify = async ({ evidence, worktree }: Inputs, reviewed: Outcome): Promise<Outcome> => {
-    const flaky = triage(openLedger(ledgerFile(config)).read(), record.commit, config.thresholds).flaky;
+  const verify = async ({ worktree }: Inputs, reviewed: Outcome): Promise<Outcome> => {
+    const records = openLedger(ledgerFile(config)).read();
     const result = await verifyFix({
       config,
-      evidence,
+      testId: record.testId,
+      base: baseline(records, record.commit, record.testId, config.thresholds),
       worktree: worktree.path,
       reports: join(dir, `verify-${reviewed.attempt}`),
-      knownFlaky: new Set(flaky.map((test) => test.id).filter((id) => id !== record.testId)),
     });
-    const { rate, needed, done, chance, capped, summary } = result.verified;
+    const { rate, needed, done, chance, capped, summary, repeatPassed } = result.verified;
     context.record = writeCase(config.root, { ...context.record, verification: result.verified });
-    const cap = capped ? `, capped at verify.maxTestRuns (${config.verify.maxTestRuns})` : "";
-    const numbers = `p ${percent(rate)}, runs needed ${needed}, runs done ${done}, chance ${percent(chance)}${cap}`;
+    const cap = capped ? `, capped at verify.maxRuns (${config.verify.maxRuns})` : "";
+    const numbers = `assumed rate ${percent(rate)}, runs needed ${needed}, runs done ${done}, chance ${percent(chance)}${cap}`;
     log("verify", `${numbers}. ${summary}`);
     if (!result.passed) {
       log("verify", `failed: ${result.reason}`);
@@ -220,9 +222,7 @@ function caseTools(context: Context): ToolRegistry {
     const known = result.knownFailures;
     log("verify", `passed: ${result.runs}${known.length > 0 ? `; known flaky tests failed: ${known.join(", ")}` : ""}`);
     context.record = writeCase(config.root, { ...context.record, knownFlakyFailures: known });
-    const stops = `Verification stops at ${config.verify.maxTestRuns} runs (verify.maxTestRuns).`;
-    const luck = capped ? `${summary} ${stops}` : summary;
-    return { ...reviewed, passed: true, runs: result.runs, knownFailures: known, luck };
+    return { ...reviewed, passed: true, runs: result.runs, knownFailures: known, repeatPassed, luck: summary };
   };
 
   const attemptsLeft = (): boolean => config.budgets.fixAttempts > 1;
@@ -267,6 +267,7 @@ function caseTools(context: Context): ToolRegistry {
       paths: outcome.paths ?? [],
       runs: outcome.runs ?? "",
       knownFailures: outcome.knownFailures ?? [],
+      repeatPassed: outcome.repeatPassed,
       luck: outcome.luck,
     };
     // The workers see absolute paths, and what they write goes to GitHub.
