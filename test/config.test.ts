@@ -23,6 +23,8 @@ const invalid: [string, (raw: any) => void, RegExp][] = [
   ["a fractional batch", (raw) => (raw.batchSize = 1.5), /"batchSize" must be a whole number/],
   ["a rate above 1", (raw) => (raw.thresholds.maxRate = 99), /"thresholds.maxRate" must be a number from 0 to 1/],
   ["crossed rates", (raw) => (raw.thresholds.minRate = 1), /no higher than thresholds.maxRate/],
+  ["a one-test command without {name}", (raw) => (raw.test.one.command = ["t", "{file}", "{junit}"]), /uses \{name\}/],
+  ["a fractional verify count", (raw) => (raw.verify = { testRuns: 0.5 }), /"verify.testRuns" must be a whole/],
   ["a zero budget", (raw) => (raw.budgets.huntMinutes = 0), /"budgets.huntMinutes" must be a number above 0/],
 ];
 
@@ -33,6 +35,18 @@ for (const [name, spoil, message] of invalid) {
     assert.throws(() => parseConfig(raw, "/root"), message);
   });
 }
+
+test("defaults the case settings and lets NIGHTJAR_WORKER replace the worker", (t) => {
+  t.after(() => delete process.env.NIGHTJAR_WORKER);
+  delete process.env.NIGHTJAR_WORKER;
+  const config = parseConfig(rawConfig(), "/root");
+  assert.deepEqual(config.install, ["npm", "ci"]);
+  assert.deepEqual([config.verify, config.worker.command], [{ testRuns: 40, suiteRuns: 5 }, ["tirion"]]);
+  process.env.NIGHTJAR_WORKER = '["node","x.ts"]';
+  assert.deepEqual(parseConfig(rawConfig(), "/root").worker.command, ["node", "x.ts"]);
+  process.env.NIGHTJAR_WORKER = "node x.ts";
+  assert.throws(() => parseConfig(rawConfig(), "/root"), /"NIGHTJAR_WORKER" must be a JSON array/);
+});
 
 test("says which file cannot be read", (t) => {
   const file = join(tempDir(t), "nightjar.config.json");

@@ -12,12 +12,22 @@ export interface Thresholds {
 export interface Config {
   /** The folder of the config file; `state/` and `runs/` live under it. */
   root: string;
-  target: { path: string; repo: string; branch: string };
-  test: { command: string[]; env: Record<string, string> };
-  settings: { timeZones: string[]; load: boolean[] };
+  target: { path: string; repo: string; branch: string; source: string[]; tests: string[] };
+  /** Run in a new worktree that has no `node_modules`. */
+  install: string[];
+  test: Command & { one: Command };
+  settings: { timeZones: string[]; load: boolean[]; shuffle: boolean[] };
   batchSize: number;
   thresholds: Thresholds;
   budgets: { runTimeoutSeconds: number; huntMinutes: number };
+  verify: { testRuns: number; suiteRuns: number };
+  guard: { maxTimeoutMs: number };
+  worker: { command: string[]; timeoutSeconds: number };
+}
+
+export interface Command {
+  command: string[];
+  env: Record<string, string>;
 }
 
 type Check<T> = (value: unknown, key: string) => T;
@@ -70,15 +80,40 @@ function stringMap(value: unknown, key: string): Record<string, string> {
   return Object.fromEntries(entries);
 }
 
-function parseTest(value: unknown): Config["test"] {
-  const test = object(value, "test");
-  const command = list(text)(test.command, "test.command");
-  const env = stringMap(test.env ?? {}, "test.env");
+function parseCommand(value: unknown, key: string, placeholders: string[]): Command {
+  const raw = object(value, key);
+  const command = list(text)(raw.command, `${key}.command`);
+  const env = stringMap(raw.env ?? {}, `${key}.env`);
   const template = [...command, ...Object.values(env)].join("\n");
-  for (const placeholder of ["{seed}", "{junit}"]) {
-    if (!template.includes(placeholder)) fail("test", `a command or env template that uses ${placeholder}`);
+  for (const placeholder of placeholders) {
+    if (!template.includes(placeholder)) fail(key, `a command or env template that uses ${placeholder}`);
   }
   return { command, env };
+}
+
+function parseTest(value: unknown): Config["test"] {
+  const test = object(value, "test");
+  return {
+    ...parseCommand(test, "test", ["{seed}", "{junit}"]),
+    one: parseCommand(test.one, "test.one", ["{file}", "{name}", "{junit}"]),
+  };
+}
+
+/** `NIGHTJAR_WORKER`, a JSON array, replaces the worker command: tests put a stand-in there. */
+function parseWorker(value: unknown, override: string | undefined): Config["worker"] {
+  const raw = object(value ?? {}, "worker");
+  let command: unknown = raw.command ?? ["tirion"];
+  if (override) {
+    try {
+      command = JSON.parse(override);
+    } catch {
+      fail("NIGHTJAR_WORKER", "a JSON array of strings");
+    }
+  }
+  return {
+    command: list(text)(command, override ? "NIGHTJAR_WORKER" : "worker.command"),
+    timeoutSeconds: positive(raw.timeoutSeconds ?? 900, "worker.timeoutSeconds"),
+  };
 }
 
 function parseThresholds(value: unknown): Thresholds {
@@ -99,17 +134,23 @@ export function parseConfig(value: unknown, root: string): Config {
   const target = object(raw.target, "target");
   const settings = object(raw.settings, "settings");
   const budgets = object(raw.budgets, "budgets");
+  const verify = object(raw.verify ?? {}, "verify");
+  const guard = object(raw.guard ?? {}, "guard");
   return {
     root,
     target: {
       path: resolve(root, text(target.path, "target.path")),
       repo: slug(target.repo, "target.repo"),
       branch: text(target.branch, "target.branch"),
+      source: list(text)(target.source ?? ["src"], "target.source"),
+      tests: list(text)(target.tests ?? ["test"], "target.tests"),
     },
+    install: list(text)(raw.install ?? ["npm", "ci"], "install"),
     test: parseTest(raw.test),
     settings: {
       timeZones: list(timeZone)(settings.timeZones, "settings.timeZones"),
       load: list(flag)(settings.load, "settings.load"),
+      shuffle: list(flag)(settings.shuffle ?? [true], "settings.shuffle"),
     },
     batchSize: count(raw.batchSize, "batchSize"),
     thresholds: parseThresholds(raw.thresholds),
@@ -117,6 +158,12 @@ export function parseConfig(value: unknown, root: string): Config {
       runTimeoutSeconds: positive(budgets.runTimeoutSeconds, "budgets.runTimeoutSeconds"),
       huntMinutes: positive(budgets.huntMinutes, "budgets.huntMinutes"),
     },
+    verify: {
+      testRuns: count(verify.testRuns ?? 40, "verify.testRuns"),
+      suiteRuns: count(verify.suiteRuns ?? 5, "verify.suiteRuns"),
+    },
+    guard: { maxTimeoutMs: positive(guard.maxTimeoutMs ?? 10_000, "guard.maxTimeoutMs") },
+    worker: parseWorker(raw.worker, process.env.NIGHTJAR_WORKER),
   };
 }
 

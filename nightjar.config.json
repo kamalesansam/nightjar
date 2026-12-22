@@ -2,15 +2,25 @@
   "target": {
     "path": "../nightjar-sample-shop",
     "repo": "kamalesansam/nightjar-sample-shop",
-    "branch": "main"
+    "branch": "main",
+    "source": ["src"],
+    "tests": ["test"]
   },
+  "install": ["npm", "ci"],
   "test": {
     "command": ["npm", "run", "test:junit"],
-    "env": { "SEED": "{seed}", "JUNIT_FILE": "{junit}" }
+    "env": { "SEED": "{seed}", "JUNIT_FILE": "{junit}" },
+    "one": {
+      "command": [
+        "npx", "vitest", "run", "{file}", "-t", "^{name}$", "--reporter=default", "--reporter=junit"
+      ],
+      "env": { "SEED": "{seed}", "JUNIT_FILE": "{junit}" }
+    }
   },
   "settings": {
     "timeZones": ["UTC", "Asia/Kolkata", "America/Los_Angeles"],
-    "load": [false, true]
+    "load": [false, true],
+    "shuffle": [true, false]
   },
   "batchSize": 6,
   "thresholds": {
@@ -23,5 +33,8 @@
   "budgets": {
     "runTimeoutSeconds": 300,
     "huntMinutes": 360
-  }
+  },
+  "verify": { "testRuns": 40, "suiteRuns": 5 },
+  "guard": { "maxTimeoutMs": 10000 },
+  "worker": { "command": ["tirion"], "timeoutSeconds": 900 }
 }

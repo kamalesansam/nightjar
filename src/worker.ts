@@ -1,0 +1,165 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  FileSubagentSessionStore,
+  LocalSandbox,
+  SubagentSupervisor,
+  createShellSubagentProfile,
+} from "@future-agi/omega-core";
+import { parseAnswer, type Schema } from "./answer.ts";
+import type { Config } from "./config.ts";
+import type { Log } from "./logger.ts";
+
+export type Role = "detective" | "fixer";
+
+const MODES: Record<Role, string> = { detective: "ask", fixer: "build" };
+const PROMPTS = fileURLToPath(new URL("../prompts/", import.meta.url));
+/** What a worker must find on its PATH. `claude` is there for Tirion's Claude Code provider. */
+const PROGRAMS = ["tirion", "node", "git", "gh", "claude"];
+/** The supervisor's limit comes after the worker's own `--timeout`, so the worker stops first. */
+const GRACE_SECONDS = 30;
+
+export interface Job {
+  role: Role;
+  caseId: string;
+  /** The folder the worker works in. */
+  cwd: string;
+  /** Written to the worker's stdin. */
+  task: unknown;
+  /** Where the worker writes its answer. */
+  answerFile: string;
+}
+
+export type WorkerResult = { ok: true; answer: Record<string, unknown> } | { ok: false; reason: string };
+
+export interface Workers {
+  run(job: Job): Promise<WorkerResult>;
+  /** Releases the supervisor, so that this process can make another. */
+  dispose(): void;
+}
+
+/**
+ * A worker of a Nightjar that was killed outright is still running, and would edit the worktree
+ * beside its replacement. It is known by the answer file on its command line.
+ */
+function stopOrphans(answerFile: string): void {
+  let found: string;
+  try {
+    const pattern = answerFile.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    found = execFileSync("pgrep", ["-f", pattern], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    return; // pgrep exits 1 when nothing matches.
+  }
+  for (const pid of found.split("\n").filter(Boolean).map(Number)) {
+    try {
+      // A worker leads its own process group, which holds the processes it started.
+      process.kill(-pid, "SIGKILL");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  }
+}
+
+/** The first folder of the parent's PATH that holds each program, and the system folders. */
+export function workerPath(path = process.env.PATH ?? ""): string {
+  const folders = path.split(delimiter).filter(Boolean);
+  const found = PROGRAMS.flatMap((program) => folders.find((folder) => existsSync(join(folder, program))) ?? []);
+  return [...new Set([dirname(process.execPath), ...found, "/usr/bin", "/bin"])].join(delimiter);
+}
+
+export function createWorkers(config: Config, log: Log): Workers {
+  const supervisor = new SubagentSupervisor({
+    // The same id in every process: a supervisor only sweeps the sessions filed under its own.
+    supervisorId: `nightjar:${config.root}`,
+    store: new FileSubagentSessionStore(join(config.root, "state", "subagent-sessions.json")),
+  });
+  const { command, timeoutSeconds } = config.worker;
+  let enforceSchema = true;
+
+  async function launch(job: Job) {
+    const schemaFile = join(PROMPTS, `${job.role}.schema.json`);
+    const instructions = readFileSync(join(PROMPTS, `${job.role}.md`), "utf8");
+    const schema = readFileSync(schemaFile, "utf8");
+    const profile = createShellSubagentProfile({
+      id: `nightjar-${job.role}`,
+      name: `Nightjar ${job.role}`,
+      command: command[0]!,
+      args: [
+        ...command.slice(1),
+        "-C",
+        job.cwd,
+        "--prompt",
+        `${instructions}\nThe answer must satisfy this JSON Schema:\n${schema}`,
+        "--mode",
+        MODES[job.role],
+        "--prompt-permission-mode",
+        "auto-approve-ask",
+        ...(enforceSchema ? ["--output-schema", `@${schemaFile}`] : []),
+        "-o",
+        job.answerFile,
+        "--timeout",
+        String(timeoutSeconds),
+      ],
+      // USER is how a signed-in CLI finds its sign-in in the macOS keychain.
+      env: { PATH: workerPath(), DO_NOT_TRACK: "1", USER: process.env.USER ?? "" },
+      timeoutMs: (timeoutSeconds + GRACE_SECONDS) * 1000,
+    });
+    mkdirSync(dirname(job.answerFile), { recursive: true });
+    rmSync(job.answerFile, { force: true });
+
+    const session = await supervisor.start({
+      profile,
+      sandbox: new LocalSandbox({ mode: "local", root: job.cwd, inheritEnv: false }),
+      task: JSON.stringify(job.task, null, 2),
+      metadata: { caseId: job.caseId, role: job.role },
+    });
+    log(job.role, `worker session ${session.id} started`);
+    // A stop of Nightjar stops the worker too: it runs in a process group of its own.
+    const stop = async (signal: NodeJS.Signals): Promise<void> => {
+      await supervisor.cancel(session.id, `nightjar received ${signal}`);
+      await supervisor.wait(session.id);
+      process.kill(process.pid, signal);
+    };
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    try {
+      const done = await supervisor.wait(session.id);
+      log(job.role, `worker session ${session.id} ${done.status}`);
+      return done;
+    } finally {
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+    }
+  }
+
+  return {
+    dispose: () => supervisor.dispose(),
+    async run(job) {
+      stopOrphans(job.answerFile);
+      // Sessions left "running" by a process that died are closed, not left open for ever.
+      await supervisor.sweepStaleSessions();
+      let session = await launch(job);
+      if (enforceSchema && session.result?.stderr.includes("--output-schema is not supported")) {
+        log(job.role, "the worker's model cannot enforce a schema; the answer is checked here instead");
+        enforceSchema = false;
+        session = await launch(job);
+      }
+      if (session.status !== "succeeded") {
+        const detail = (session.result?.stderr || session.error || "").trim().slice(-500);
+        return { ok: false, reason: `the ${job.role} worker ${session.status}: ${detail}` };
+      }
+      const schema = JSON.parse(readFileSync(join(PROMPTS, `${job.role}.schema.json`), "utf8")) as Schema;
+      // `--output-schema` refuses number bounds, so they are only checked here.
+      const confidence = schema.properties?.confidence;
+      if (confidence) Object.assign(confidence, { minimum: 0, maximum: 1 });
+      try {
+        const answer = existsSync(job.answerFile) ? readFileSync(job.answerFile, "utf8") : session.result!.stdout;
+        return { ok: true, answer: parseAnswer(answer, schema) };
+      } catch (error) {
+        return { ok: false, reason: `the ${job.role} worker's answer is unusable: ${(error as Error).message}` };
+      }
+    },
+  };
+}

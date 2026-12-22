@@ -1,0 +1,40 @@
+/**
+ * A worker for tests, run in place of `tirion`: it reads the task on stdin and plays the Detective
+ * or the Fixer from a script. `node stand-in-worker.ts <script.json> -C <dir> --mode ask|build -o <file> ...`
+ */
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+export interface Step {
+  /** File contents to write, or null to delete the file. */
+  files?: Record<string, string | null>;
+  answer?: unknown;
+  /** Unless this file exists: write the worker's pid to it and wait to be killed. */
+  hangOnce?: string;
+}
+
+export interface Script {
+  detective: Step[];
+  /** By attempt. */
+  fixer: Step[];
+}
+
+const [scriptFile = "", ...args] = process.argv.slice(2);
+const option = (name: string): string => args[args.indexOf(name) + 1] ?? "";
+const script = JSON.parse(readFileSync(scriptFile, "utf8")) as Script;
+const task = JSON.parse(readFileSync(0, "utf8"));
+const role = option("--mode") === "ask" ? "detective" : "fixer";
+const step = script[role][(task.attempt ?? 1) - 1]!;
+const environment = Object.keys(process.env).sort();
+appendFileSync(`${scriptFile}.calls`, `${JSON.stringify({ role, task, args, environment })}\n`);
+
+for (const [file, content] of Object.entries(step.files ?? {})) {
+  if (content === null) rmSync(join(option("-C"), file));
+  else writeFileSync(join(option("-C"), file), content);
+}
+if (step.hangOnce && !existsSync(step.hangOnce)) {
+  writeFileSync(step.hangOnce, String(process.pid));
+  setInterval(() => {}, 1000);
+} else {
+  writeFileSync(option("-o"), JSON.stringify(step.answer));
+}

@@ -35,9 +35,10 @@ function fixture(t: TestContext, suite = SUITE) {
 }
 
 test("walks every pair of time zone and load", () => {
-  const settings = { timeZones: ["a", "b"], load: [false, true] };
+  const settings = { timeZones: ["a", "b"], load: [false, true], shuffle: [true, false] };
   const pairs = [1, 2, 3, 4, 5].map((run) => settingFor(settings, run));
   assert.deepEqual(pairs.map((pair) => `${pair.timeZone}${Number(pair.load)}`), ["a0", "b0", "a1", "b1", "a0"]);
+  assert.deepEqual([1, 4, 5, 8, 9].map((run) => settingFor(settings, run).shuffled), [true, true, false, false, true]);
 });
 
 test("writes timestamps with the UTC offset", () => {

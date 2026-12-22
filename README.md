@@ -10,6 +10,16 @@ Built for the [Night Shift hackathon](https://www.wemakedevs.org/hackathons/nigh
 
 Under construction during the event. The design is in [docs/design.md](docs/design.md), and the prompts used to build it are in [docs/prompts](docs/prompts), in order.
 
+## Commands
+
+- `nightjar hunt --runs N`: rerun the target's suite and record every result.
+- `nightjar triage`: show the flaky and broken tests of the current commit.
+- `nightjar case open <test-id>`: diagnose, fix and verify one flaky test. The workers are headless Tirion.
+- `nightjar case list`: every case with its status and current step.
+- `nightjar case resume`: resume every unfinished case.
+
+The environment variable `NIGHTJAR_WORKER`, a JSON array, replaces the worker command of the config. The tests use it, or the config, to run a stand-in that calls no model.
+
 ## Tools used
 
 - **Tirion**, Sonar's coding agent, writes the code and does every fix at run time.

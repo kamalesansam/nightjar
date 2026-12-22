@@ -13,7 +13,11 @@ export function tempDir(t: TestContext): string {
 
 export const rawConfig = () => ({
   target: { path: "target", repo: "owner/shop", branch: "main" },
-  test: { command: ["node", "suite.js"], env: { SEED: "{seed}", JUNIT_FILE: "{junit}" } },
+  test: {
+    command: ["node", "suite.js"],
+    env: { SEED: "{seed}", JUNIT_FILE: "{junit}" },
+    one: { command: ["node", "one.js", "{file}", "{name}", "{junit}"] },
+  },
   settings: { timeZones: ["UTC", "America/Los_Angeles"], load: [false] },
   batchSize: 2,
   thresholds: { minFailures: 1, minPasses: 5, minRuns: 20, minRate: 0.01, maxRate: 0.99 },

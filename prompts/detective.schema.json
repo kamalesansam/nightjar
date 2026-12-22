@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["category", "rootCause", "fixBelongs", "plan", "files", "confidence"],
+  "properties": {
+    "category": { "type": "string", "enum": ["timing", "shared state", "randomness", "time zone", "teardown", "other"] },
+    "rootCause": { "type": "string" },
+    "fixBelongs": { "type": "string", "enum": ["test", "code"] },
+    "plan": { "type": "string" },
+    "files": { "type": "array", "items": { "type": "string" } },
+    "confidence": { "type": "number" }
+  }
+}

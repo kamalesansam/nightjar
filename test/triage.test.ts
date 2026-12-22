@@ -45,6 +45,20 @@ test("sorts tests into flaky and broken and names the setting they fail under", 
   assert.deepEqual(once!.onlyWith, [], "one failure is not enough to say 'only'");
 });
 
+test("says 'fails only with' from three failures and three passing runs elsewhere", () => {
+  const noted = (zones: string[], failures: number) => {
+    const records = zones.map((timeZone, index) =>
+      runRecord({ t: index < failures ? "failed" : "passed" }, { run: index + 1, timeZone }),
+    );
+    const result = triage(records, "abc", thresholds);
+    return [...result.flaky, ...result.unproven][0]!.onlyWith;
+  };
+  assert.deepEqual(noted(["A", "A", "A", "B", "B", "B"], 3), ["A"]);
+  assert.deepEqual(noted(["A", "A", "B", "B", "B"], 2), []);
+  assert.deepEqual(noted(["A", "A", "A", "B", "B"], 3), []);
+  assert.deepEqual(noted(["A", "A", "A", "B", "B", "B", "C", "C"], 3), []);
+});
+
 test("counts only the runs of the given commit", () => {
   const records = [...night(), runRecord({ solid: "failed" }, { commit: "new" }), runRecord({}, { commit: "new" })];
   const result = triage(records, "new", thresholds);

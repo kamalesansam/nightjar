@@ -11,6 +11,8 @@ export interface RunRecord {
   seed: number;
   timeZone: string;
   load: boolean;
+  /** Whether the test order was shuffled. Absent in records from before the setting existed: it was. */
+  shuffled?: boolean;
   exitCode: number | null;
   timedOut: boolean;
   /** Why the run has no test results, when it has none. */

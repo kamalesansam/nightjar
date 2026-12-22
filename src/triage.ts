@@ -32,10 +32,11 @@ export interface Triage {
   unproven: TestStats[];
 }
 
-/** One failure always has one setting, so "only with" needs at least this many to mean anything. */
-const MIN_FAILURES_FOR_ONLY = 2;
+/** A couple of failures share a setting by chance, so "only with" needs this much evidence. */
+const MIN_FAILURES_FOR_ONLY = 3;
+const MIN_PASSES_FOR_ONLY = 3;
 
-interface Outcome {
+export interface Outcome {
   failed: boolean;
   timeZone: string;
   load: string;
@@ -46,15 +47,18 @@ function tally(outcomes: Outcome[]): Tally {
   return { runs: outcomes.length, failures, rate: outcomes.length === 0 ? 0 : failures / outcomes.length };
 }
 
-function tallyBy(outcomes: Outcome[], key: "timeZone" | "load"): Record<string, Tally> {
+export function tallyBy(outcomes: Outcome[], key: "timeZone" | "load"): Record<string, Tally> {
   const groups = Map.groupBy(outcomes, (outcome) => outcome[key]);
   return Object.fromEntries([...groups].map(([value, group]) => [value, tally(group)]));
 }
 
+/** The one setting with every failure, if each other setting has passed often enough to rule it out. */
 function soleFailing(groups: Record<string, Tally>): string[] {
   const entries = Object.entries(groups);
   const failing = entries.filter(([, group]) => group.failures > 0);
-  return entries.length > 1 && failing.length === 1 ? [failing[0]![0]] : [];
+  const others = entries.filter(([, group]) => group.failures === 0);
+  const proven = others.length > 0 && others.every(([, group]) => group.runs >= MIN_PASSES_FOR_ONLY);
+  return failing.length === 1 && proven ? [failing[0]![0]] : [];
 }
 
 export function verdictOf({ runs, failures, rate }: Tally, thresholds: Thresholds): Verdict {

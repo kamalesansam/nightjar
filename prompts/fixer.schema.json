@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["changed", "why"],
+  "properties": {
+    "changed": { "type": "string" },
+    "why": { "type": "string" }
+  }
+}
